@@ -1,0 +1,50 @@
+"""Noise and small array helpers."""
+import math
+
+import numpy as np
+from scipy import ndimage
+
+
+def spectral_noise(n, rng, beta=2.0, lmin=None, lmax=None, pad=1.0):
+    """Gaussian fractal noise with power spectrum ~ f^-beta, band-limited to
+    wavelengths in [lmin, lmax] pixels. Normalised to mean 0, std 1.
+    pad > 1 generates a larger periodic field and crops it (hides tiling)."""
+    m = int(math.ceil(n * pad))
+    white = rng.standard_normal((m, m)).astype(np.float32)
+    F = np.fft.rfft2(white)
+    fy = np.fft.fftfreq(m)[:, None]
+    fx = np.fft.rfftfreq(m)[None, :]
+    f = np.sqrt(fx * fx + fy * fy)
+    f[0, 0] = 1.0
+    amp = f ** (-beta / 2.0)
+    if lmax is not None:      # suppress wavelengths longer than lmax
+        amp *= 1.0 - np.exp(-(f * lmax) ** 4)
+    if lmin is not None:      # suppress wavelengths shorter than lmin
+        amp *= np.exp(-(f * lmin) ** 2)
+    amp[0, 0] = 0.0
+    out = np.fft.irfft2(F * amp, s=(m, m))[:n, :n]
+    out = out - out.mean()
+    out /= out.std() + 1e-12
+    return out
+
+def warp(field, wy, wx, strength):
+    n0, n1 = field.shape
+    yy, xx = np.mgrid[0:n0, 0:n1].astype(np.float64)
+    return ndimage.map_coordinates(field, [yy + strength * wy, xx + strength * wx],
+                                   order=1, mode='reflect')
+
+def smoothstep(e0, e1, x):
+    t = np.clip((x - e0) / (e1 - e0), 0.0, 1.0)
+    return t * t * (3 - 2 * t)
+
+def brush(radius):
+    pts = []
+    r = int(math.ceil(radius))
+    for dy in range(-r, r + 1):
+        for dx in range(-r, r + 1):
+            d = math.hypot(dy, dx)
+            if d < radius:
+                pts.append((dy, dx, radius - d))
+    a = np.array(pts)
+    w = a[:, 2] / a[:, 2].sum()
+    return a[:, 0].astype(np.int64), a[:, 1].astype(np.int64), w
