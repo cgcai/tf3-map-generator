@@ -79,7 +79,7 @@ def parse_args(argv):
         allow_abbrev=False)
     ap.add_argument("--tag", required=True, help="batch name; outputs go to out/sheets/TAG*")
     ap.add_argument("--seeds", type=int, nargs="+", required=True)
-    ap.add_argument("--size", type=int, default=3585, help="heightmap side in px (4k+1)")
+    ap.add_argument("--size", type=int, default=4097, help="heightmap side in px (4k+1)")
     ap.add_argument("--jobs", type=int, default=4, help="concurrent generator runs (4097: ~3-4 GB each)")
     ap.add_argument("--image", default="preview",
                     help="per-seed image: preview, crop, or a suffix such as dbg1_evolved")

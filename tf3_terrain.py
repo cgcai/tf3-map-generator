@@ -11,7 +11,7 @@ Usage
   python tf3_terrain.py --seed 7 --set kd=0.02 n_rivers=2 --debug
 
 Map sizes (square, 4 m/px, TF3 1:1 formats): Small 2049, Medium 2817,
-Large 3585 (default), Very Large 4097.
+Large 3585, Very Large 4097 (default).
 """
 import argparse
 
@@ -33,7 +33,7 @@ def parse_set(items):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--seed", type=int, default=7)
-    ap.add_argument("--size", type=int, default=3585, help="heightmap side in px (4k+1): 3585 = Large 1:1 (14.3 km), 4097 = Very Large (16.4 km)")
+    ap.add_argument("--size", type=int, default=4097, help="heightmap side in px (4k+1): 4097 = Very Large 1:1 (16.4 km, default), 3585 = Large (14.3 km)")
     ap.add_argument("--water", type=float, default=0.22, help="fraction of the map that is sea")
     ap.add_argument("--drops", type=float, default=0.0,
                     help="extra particle-erosion droplets per pixel after the fine incision (0 = off)")

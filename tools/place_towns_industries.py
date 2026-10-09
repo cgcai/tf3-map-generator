@@ -1,45 +1,85 @@
 #!/usr/bin/env python3
 """
-place_towns_industries.py - terrain-aware towns and industries for a
+place_towns_industries.py - towns and industries sited by geography for a
 generated TF3 map, written as a Map Editor "towns_industries" import file
-(the same Lua format as the editor's own export). Replaces the game's
-random, even distribution with placement that follows the terrain.
+(the same Lua format as the editor's own export).
 
 Usage
-  python tools/place_towns_industries.py --map out/final/tf3_tropical_s3
-         [--towns 20] [--seed 1] [--out PREFIX] [--count farm=4 steel_mill=1 ...]
+  python tools/place_towns_industries.py --map out/test/claude_s19
+         [--towns N] [--seed 1] [--out PREFIX] [--count farm=4 steel_mill=1 ...]
+         [--economy tropic|all] [--debug]
+  python tools/place_towns_industries.py --map MAP --check FILE.lua
+         (evaluate an existing towns_industries file: street MST, coverage, chains)
 
 Inputs   MAP_heightmap.png (16-bit, any 4k+1 size) and MAP_settings.json
          (import Min/Max; optional deep_harbours_xy_m, kept free of industries)
 Outputs  PREFIX_towns_industries.lua  (default PREFIX = MAP)
-         PREFIX_placement.png         shaded map with towns and industries
+         PREFIX_placement.png         map with towns (site-type letter), street
+                                      MST, industries, chain links, dead zones
 
 Coordinates: x = col*4 - half, y = half - row*4, half = (N-1)*4/2, metres
 from the map centre, +y = north (top of the image). Water is h < 0 m.
 
-Terrain analysis runs on a 16 m grid: slope (mean 4 m slope per cell), sea
-vs river water (opening by width), distances to sea, river, river mouths,
-deep harbours, water, land and big flats, flat/rough/dry share and mean
-slope over footprint disks, local relief, relative sea depth (rank), the
-road-connected mainland (water gaps up to 250 m can be bridged) and
-plateau tops (flat ground clearly above the surrounding lowland, with a
-way down). Each industry type has a terrain rule (paddy, pasture, hill
-forest, hill pad, processing plant, ...) with relax levels 0-3 for hilly
-or shallow-coast maps; its score is weighted by distance to its input
-industries, to towns, and by smooth seeded noise. Placement is greedy with
-hard spacing, and every pick must pass the same 4 m site check that the
-final validation runs, so selection and validation agree.
+Model (16 m analysis grid)
+  Terrain   slope, sea vs river water, distances, footprint statistics; plateau
+            tops (flat tops with an escarpment, and tilted Danxia / cuesta
+            blocks with a cliff along their edge); drainage (priority flood +
+            D8: catchment area and relief, river mouths, major basins);
+            provinces: plain, hills, range (the high ground, one area), karst
+            (small steep towers on a flat floor), mesa (plateau tops); hill
+            regions; karst-island archipelagos (MAP_islands.png); bay depth.
+  Routes    Dijkstra / A* on the grid, 16 directions: road grade <= 10 %,
+            bridges <= 150 m (low banks < 2 m penalised), no tunnels. Chain
+            routes also pay for the range and hills and count the sea leg (ship)
+            plus a landing for water industries.
+  Towns     Count: the game's default floor(0.4 * floor(0.2 * map km^2))
+            (Large 16, Very Large 21). Geographic site types: estuary head
+            (the river's lowest bridging point, where it meets its bay), river
+            mouth, delta market town, confluence, basin centre, karst river
+            town, valley mouth, pass gateway, karst-bay town (facing an island
+            archipelago), bay head, sheltered cove, then coastal-plain, plain
+            and hill-valley towns; each snapped to a footprint that passes the
+            game's town rules, never on plateau tops or in the range. Bigger
+            towns at the main estuary and the delta. Sites are added best first
+            (one of each type, then by priority, diversity and spread), >= 2 km
+            apart (1.8 km when short), and a site is kept only if the editor's
+            Main Street Connections (Euclidean MST of the towns, Prim) still
+            passes on every edge: a road route <= 1.6 x straight + 1 km, and
+            with > 150 m (max 350 m) of water on the straight line a road close
+            to the line (<= 1.25 x straight + 200 m). Calibrated on the game
+            log (Lufeng-Nan'an with 344 m of water but a straight road
+            connected, Sanrao-Nan'an across a bay did not). Small "gap fill"
+            towns go on land still free; one is dropped again when an industry
+            finds no room.
+  Industry  Terrain rules per type (paddy, pasture, hill forest, hill pad,
+            coastal plant, processing, ...) weighted by province and by ROUTE
+            cost to their inputs (a site across the range or a bay from its
+            inputs is dropped while a same-side site exists; links > 1.8 x
+            straight are flagged), to the other inputs of what they feed, and
+            to the towns. Every land industry needs a road to a town
+            (<= 1.35 x straight + 400 m), a corridor to it clear of other
+            industries, 1 km to other industries (1.3 km between fields) and
+            800 m + 300 m per town size above 0.7 to towns (+200 m for fields).
+  Coverage  Reasons to go everywhere: fishing grounds at each karst
+            archipelago (and a quarry on an island when one has a flat pad),
+            resource industries in every hill / range / mesa region (1 + 1 per
+            15 km^2, until 80 % of it is within 2.5 km), then in the remaining
+            dead zones (land > 3 km from any town or industry).
 """
 import argparse
 import json
 import math
 import os
+import re
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
+from numba import njit
 from PIL import Image, ImageDraw, ImageFont
-from scipy import ndimage, signal
+from scipy import fft as sfft
+from scipy import ndimage
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -57,11 +97,12 @@ def ind(rule, count=0, needs=(), near=(), town="any", spacing=3000.0, label="", 
 # construction "::/industries/<tag>/<tag>.con"). Recipes and required
 # industries follow the game's placementparamsutil.lua and .con stock lists.
 #   rule     terrain archetype (rule_* below); a new industry picks one
-#   count    default number placed (27 in total: complete chains for every
-#            tier-0 town cargo plus books, beverages, clothes, furniture, tools)
+#   count    default number placed (31: complete chains for every tier-0 town
+#            cargo plus books, beverages, clothes, furniture, tools, tinned
+#            food, and steel from mines in the range)
 #   needs    groups of input industries, one of each group must be placed
-#            first; the site is drawn towards them. near: extra attraction
-#   town     near (~1.5 km), big (near the larger towns), any, far
+#            first; the site is drawn towards them by route. near: extra pull
+#   town     near (~2 km route), big (near the larger towns), any, far
 #   spacing  minimum distance between two of the type (m)
 #   water    onWater; clear = open water needed around the site (m)
 #   plateau  may take a plateau top (PLATEAU) for one of its sites
@@ -74,9 +115,9 @@ INDUSTRIES = {
     "rubber_farm": ind("plantation", 0, town="far", label="rubber", colour=(130, 210, 90)),
     "quarry": ind("hill_pad", 1, town="far", plateau=True, label="quarry", colour=(175, 175, 175)),
     "oil_well": ind("hill_pad", 0, town="far", plateau=True, label="oil well", colour=(70, 70, 70)),
-    "coal_mine": ind("hill_pad", 0, town="far", inland=1.0, plateau=True, label="coal mine",
+    "coal_mine": ind("hill_pad", 1, town="far", inland=1.0, plateau=True, label="coal mine",
                      colour=(25, 25, 25)),
-    "iron_ore_mine": ind("hill_pad", 0, town="far", inland=1.0, plateau=True, label="iron mine",
+    "iron_ore_mine": ind("hill_pad", 1, town="far", inland=1.0, plateau=True, label="iron mine",
                          colour=(175, 85, 60)),
     "forest": ind("hill_forest", 2, town="far", spacing=4000.0, plateau=True, label="forest",
                   colour=(20, 100, 35)),
@@ -109,9 +150,9 @@ INDUSTRIES = {
                              label="furniture", colour=(120, 70, 30)),
     "tool_factory": ind("processing", 1, needs=[("saw_mill",), ("chemical_plant",)], label="tools",
                         colour=(200, 160, 90)),
-    "steel_mill": ind("processing", 0, needs=[("iron_ore_mine",), ("coal_mine",)], town="far",
+    "steel_mill": ind("processing", 1, needs=[("iron_ore_mine",), ("coal_mine",)], town="far",
                       label="steel mill", colour=(110, 110, 130)),
-    "food_factory": ind("processing", 0, needs=[("fishing_grounds", "livestock_farm"), ("steel_mill",)],
+    "food_factory": ind("processing", 1, needs=[("fishing_grounds", "livestock_farm"), ("steel_mill",)],
                         town="near", label="food factory", colour=(255, 120, 160)),
     "machine_factory": ind("processing", 0, needs=[("steel_mill",), ("chemical_plant",)], label="machines",
                            colour=(90, 110, 140)),
@@ -140,6 +181,11 @@ TOWN_CARGOS = {
     "vehicles": ("ind", 2, "vehicle_factory"),
 }
 MAX_TIER = 1
+# Cargo types the editor's economy does not know: the editor runs the climate's
+# economy unless "all industries" was picked, and drops unknown town needs on
+# import ("Couldn't find cargo type for category 'beverages'" in the game log).
+# beverages/books/cement cargo exist only in temperate/dry/subarctic.
+ECONOMY_HIDDEN = {"tropic": {"beverages", "books", "cement"}, "all": set()}
 
 # South China (eastern Guangdong / southern Fujian) place names; the largest
 # towns take the first MAJOR names, the rest are drawn at random.
@@ -156,25 +202,54 @@ TOWN = dict(r_fp=500.0,        # town footprint radius (m); 4 m check within it:
             flat_s=0.04,
             dry=0.55,          # ... at least this share dry (coastal towns ok)
             slope=0.05,        # ... mean slope of the dry part below this
-            spacing=2000.0,    # minimum distance between town centres (m)
-            repel=4500.0,      # soft repulsion range, spreads towns over the map
-            h_max=150.0,       # no towns above this (m; relaxed on hilly maps)
+            loose=(0.40, 0.5, 0.065),  # rough, dry, slope for small hill-valley towns, when short of sites
+            spacing=2000.0,    # distance between town centres (m; vanilla export: min 2009 m)
+            min_spacing=1800.0,  # ... relaxed to this when short of sites, never less
+            h_max=150.0,       # no towns above this (m) ...
+            h_up=260.0,        # ... except basin and pass-gateway towns
             shore=120.0,       # town centre at least this far from water (m)
             edge=1000.0,       # ... and from the map edge (m)
-            density=0.2)       # game maximum, towns per km^2 of land
+            density=0.2,       # game: maxNumberPerArea (towns per km^2 of map)
+            share=0.4)         # game default: floor(share * floor(density * km^2))
+# The editor's Main Street Connections: Euclidean MST of the towns (Prim),
+# each edge routed with A*; bridges at most 250 m (townConnectionMaxBridgeLength),
+# no tunnels; one failed edge splits the network. Our margins:
+ROUTE = dict(grade=0.10,       # max road grade on the 16 m grid
+             kg=0.3,           # cost weight of grade (share of length at full grade)
+             bridge=150.0,     # longest bridge (m)
+             bridge_cost=2.0,  # bridge length counts double
+             low_bank=2.0,     # bridge banks below this (m) ...
+             low_pen=400.0,    # ... cost this much extra (ramps: "Too Much Incline")
+             water_run=150.0,  # more water than this on the straight town-town line ...
+             detour=1.25,      # ... and the road must stay within this x straight (+ 200 m)
+             water_max=350.0,  # never more water than this on the line (game log: 344 m connected)
+             ratio=1.6,        # route length <= ratio * straight + slack
+             slack=1000.0,
+             landing=600.0)    # ship -> land transfer for water industries in chain routes
+CHAIN_FLAG = 1.8               # chain links with route / straight above this are flagged
 # Plateau tops and upland plains: flat (slope < 5 %) ground rising rise m
 # above the lowest ground within r_low, not a floor among high mountains
 # (at most `above` m of higher ground within 500 m), at least `area` km^2,
 # steep ground along >= `rim` of its edge (an escarpment), and a climbable
 # (slope < climb) way down to the lowland. One industry per top, at most
-# max_sites, for the types with plateau=True (hill_pad types first). The
-# generated maps' upland plains sit 40-50 m above the coastal plain.
-PLATEAU = dict(max_sites=3, rise=(40.0, 400.0), r_low=2500.0, above=120.0, area=0.15, climb=0.20,
+# max_sites, for the types with plateau=True (hill_pad types first).
+PLATEAU = dict(max_sites=4, rise=(40.0, 400.0), r_low=2500.0, above=120.0, area=0.15, climb=0.20, top_slope=0.10,
+               block_slope=0.25, block_rise=35.0, block_above=160.0, cliff_rim=0.4,
                rim=0.15)
-IND_GAP = 800.0                # industries keep this from each other and from towns (m)
+IND_GAP = 1000.0               # industries keep this from each other (m; was 800: road collisions)
+FIELD_GAP = 1300.0             # ... field industries (farms, plantations) from all others
+TOWN_GAP = 800.0               # industries keep this + 300 m per size above 0.7 from towns
+                               # (+200 m for fields): the game log's "Collision" failures were
+                               # industries 910-1045 m from towns of size 1.4-2.0 (built up)
+FAR_GAP = 1300.0               # ... town = "far" industries
+CORRIDOR = 400.0               # no other industry this close to an industry's road to its town
+APPROACH = (1.35, 400.0)       # industry road to the nearest town (by road) <= a x straight + b m
 EDGE_GAP = 700.0               # land industries keep this from the map edge (m)
 HARBOUR_GAP = 700.0            # water industries keep this from natural deep harbours (m)
-BRIDGE = 250.0                 # longest bridge a town road can build (m)
+BRIDGE = 250.0                 # longest bridge a town road can build (m), for the mainland mask
+COVER_R = 2500.0               # land within this of a town or industry counts as served
+GAP_GOAL = 3000.0              # fill dead zones until no land is farther than this ...
+MAX_FILL = 8                   # ... with at most this many extra industries
 DX = 16.0                      # analysis grid (m)
 C = int(DX / PX_FINE)          # fine pixels per analysis cell
 R_SEA = 80.0                   # water narrower than 2 * R_SEA is river (or a ria finger)
@@ -185,13 +260,372 @@ CHECK = {"paddy": (250, 0.0, 0.05, 0.9, None), "lowland_field": (250, 0.0, 0.06,
          "processing": (250, 0.0, 0.06, 0.9, None), "coastal_plant": (300, 0.0, 0.06, 0.85, None),
          "pasture": (200, 0.02, 0.16, 0.8, None), "hill_forest": (400, 0.06, 0.7, 0.0, (80, 0.25)),
          "plantation": (300, 0.03, 0.3, 0.0, (80, 0.15)), "hill_pad": (150, 0.0, 0.10, 0.9, None),
-         "plateau": (200, 0.0, 0.07, 0.95, None)}
+         "plateau": (150, 0.0, 0.10, 0.95, None)}
 HILL_RULES = ("hill_forest", "plantation", "hill_pad")
-FIELD_RULES = ("paddy", "lowland_field", "pasture")
+FIELD_RULES = ("paddy", "lowland_field", "pasture", "plantation")
+
+# terrain provinces
+WATER, PLAIN, HILLS, RANGE, KARST, MESA = range(6)
+ZONE_NAMES = {PLAIN: "plain", HILLS: "hills", RANGE: "range", KARST: "karst", MESA: "mesa"}
+# province weight per rule (industries): resources in the hills and the range,
+# fields and plants on the plains and valley floors, nothing on mesa tops but
+# plateau resources (reserved separately)
+ZONE_W = {"paddy": {PLAIN: 1.0, KARST: 0.9, HILLS: 0.6},
+          "lowland_field": {PLAIN: 1.0, KARST: 0.8, HILLS: 0.5},
+          "pasture": {PLAIN: 1.0, HILLS: 0.9, KARST: 0.8},
+          "plantation": {HILLS: 1.0, PLAIN: 0.4, KARST: 0.6, RANGE: 0.4},
+          "hill_forest": {HILLS: 1.0, RANGE: 1.1, KARST: 0.8, MESA: 0.7},
+          "hill_pad": {HILLS: 1.0, RANGE: 1.2, KARST: 1.0, MESA: 0.8},
+          "processing": {PLAIN: 1.0, HILLS: 0.7, KARST: 0.6, RANGE: 0.1},
+          "coastal_plant": {PLAIN: 1.0, HILLS: 0.5, KARST: 0.4}}
+# raw industries that suit each province, for filling dead zones
+FILL = {RANGE: ("coal_mine", "iron_ore_mine", "forest", "quarry"),
+        HILLS: ("forest", "quarry", "coal_mine", "iron_ore_mine", "livestock_farm"),
+        MESA: ("quarry", "forest"),
+        KARST: ("quarry", "farm", "forest"),
+        PLAIN: ("farm", "cotton_farm", "livestock_farm", "clay_pit", "sand_pit")}
+
+# town site types: label, letter, base priority, base size (mean size factor),
+# snap radius (m) from the geographic anchor to a footprint that passes
+SITES = {
+    "estuary": ("estuary head", "E", 9.0, 2.4, 1300.0),
+    "delta": ("delta market town", "D", 8.0, 2.1, 900.0),
+    "mouth": ("river mouth", "M", 7.0, 1.7, 1300.0),
+    "confluence": ("confluence", "C", 5.5, 1.4, 800.0),
+    "basin": ("basin centre", "B", 5.5, 1.4, 900.0),
+    "karst": ("karst river town", "K", 5.0, 1.1, 500.0),
+    "valley": ("valley mouth", "V", 4.5, 1.0, 800.0),
+    "gateway": ("pass gateway", "G", 4.5, 0.9, 600.0),
+    "islands": ("karst-bay town", "I", 6.0, 1.0, 1500.0),
+    "bayhead": ("bay head", "H", 4.5, 1.0, 1000.0),
+    "cove": ("sheltered cove", "c", 3.0, 0.8, 800.0),
+    "coast": ("coastal plain", "P", 2.0, 0.9, 0.0),
+    "plain": ("plain market town", "L", 1.8, 0.9, 0.0),
+    "upland": ("hill valley town", "U", 1.5, 0.8, 0.0),
+    "?": ("unknown", "?", 0.0, 1.0, 0.0),
+}
+
+T0 = time.time()
 
 
 def log(msg):
     print(msg, flush=True)
+
+
+# --------------------------------------------------------------------------
+# numba kernels: binary heap, Dijkstra / A* router, priority flood, drainage
+
+OFF_I = np.array([-1, 1, 0, 0, -1, -1, 1, 1, -2, -2, 2, 2, -1, -1, 1, 1], np.int64)
+OFF_J = np.array([0, 0, -1, 1, -1, 1, -1, 1, -1, 1, -1, 1, -2, 2, -2, 2], np.int64)
+OFF_D = np.hypot(OFF_I, OFF_J)
+
+
+@njit(cache=True)
+def _hpush(hk, hv, n, k, v):
+    if n >= hk.size:
+        nk = np.empty(hk.size * 2)
+        nv = np.empty(hk.size * 2, np.int64)
+        nk[:n] = hk[:n]
+        nv[:n] = hv[:n]
+        hk, hv = nk, nv
+    i = n
+    hk[i] = k
+    hv[i] = v
+    while i > 0:
+        p = (i - 1) >> 1
+        if hk[p] <= hk[i]:
+            break
+        hk[p], hk[i] = hk[i], hk[p]
+        hv[p], hv[i] = hv[i], hv[p]
+        i = p
+    return hk, hv, n + 1
+
+
+@njit(cache=True)
+def _hpop(hk, hv, n):
+    k, v = hk[0], hv[0]
+    n -= 1
+    hk[0] = hk[n]
+    hv[0] = hv[n]
+    i = 0
+    while True:
+        a = 2 * i + 1
+        if a >= n:
+            break
+        b = a + 1
+        c = b if b < n and hk[b] < hk[a] else a
+        if hk[i] <= hk[c]:
+            break
+        hk[c], hk[i] = hk[i], hk[c]
+        hv[c], hv[i] = hv[i], hv[c]
+        i = c
+    return k, v, n
+
+
+@njit(cache=True)
+def _dijkstra(h, ok, wet, mult, init, init_len, dx, gmax, kg, bmax, bmult, low_bank, low_pen, target, hw):
+    """Multi-source Dijkstra (A* towards `target` with heuristic weight hw)
+    over the cells `ok`, 16 directions, edge grade <= gmax; from a shore
+    cell, straight bridges over `wet` cells up to bmax metres. Returns cost,
+    length (m) of the cheapest route, predecessor and source cell."""
+    ny, nx = h.shape
+    N = ny * nx
+    cost = np.full(N, np.inf)
+    length = np.full(N, np.inf)
+    pred = np.full(N, -1, np.int64)
+    src = np.full(N, -1, np.int64)
+    done = np.zeros(N, np.bool_)
+    hk = np.empty(N + 64)
+    hv = np.empty(N + 64, np.int64)
+    n = 0
+    ti, tj = 0, 0
+    if target >= 0:
+        ti, tj = target // nx, target % nx
+    for k in range(N):
+        i, j = k // nx, k % nx
+        if init[i, j] < np.inf and ok[i, j]:
+            cost[k] = init[i, j]
+            length[k] = init_len[i, j]
+            src[k] = k
+            p = cost[k]
+            if target >= 0:
+                p += hw * dx * math.hypot(i - ti, j - tj)
+            hk, hv, n = _hpush(hk, hv, n, p, k)
+    while n > 0:
+        p, u, n = _hpop(hk, hv, n)
+        if done[u]:
+            continue
+        done[u] = True
+        if u == target:
+            break
+        ui = u // nx
+        uj = u - ui * nx
+        cu = cost[u]
+        hu = h[ui, uj]
+        mu = mult[ui, uj]
+        shore = False
+        for q in range(16):
+            di, dj = OFF_I[q], OFF_J[q]
+            vi, vj = ui + di, uj + dj
+            if vi < 0 or vi >= ny or vj < 0 or vj >= nx:
+                continue
+            if not ok[vi, vj]:
+                if q < 8 and wet[vi, vj]:
+                    shore = True
+                continue
+            if q >= 8:      # knight move: both cells it straddles must be passable
+                ai, aj = ui + int(di / 2), uj + int(dj / 2)
+                if not ok[ai, aj] or not ok[ui + di - int(di / 2), uj + dj - int(dj / 2)]:
+                    continue
+            v = vi * nx + vj
+            if done[v]:
+                continue
+            L = OFF_D[q] * dx
+            g = abs(h[vi, vj] - hu) / L
+            if g > gmax:
+                continue
+            t = g / gmax
+            c = cu + L * 0.5 * (mu + mult[vi, vj]) * (1.0 + kg * t * t)
+            if c < cost[v]:
+                cost[v] = c
+                length[v] = length[u] + L
+                pred[v] = u
+                src[v] = src[u]
+                p = c
+                if target >= 0:
+                    p += hw * dx * math.hypot(vi - ti, vj - tj)
+                hk, hv, n = _hpush(hk, hv, n, p, v)
+        if shore and bmax > 0:
+            for q in range(16):
+                di, dj = OFF_I[q], OFF_J[q]
+                Lq = OFF_D[q] * dx
+                s = 1
+                while s * Lq <= bmax + 0.5 * dx:
+                    vi, vj = ui + di * s, uj + dj * s
+                    if vi < 0 or vi >= ny or vj < 0 or vj >= nx:
+                        break
+                    if ok[vi, vj]:
+                        if s > 1:
+                            v = vi * nx + vj
+                            L = s * Lq
+                            if not done[v] and abs(h[vi, vj] - hu) / L <= gmax:
+                                c = cu + L * bmult
+                                if min(hu, h[vi, vj]) < low_bank:
+                                    c += low_pen
+                                if c < cost[v]:
+                                    cost[v] = c
+                                    length[v] = length[u] + L
+                                    pred[v] = u
+                                    src[v] = src[u]
+                                    p = c
+                                    if target >= 0:
+                                        p += hw * dx * math.hypot(vi - ti, vj - tj)
+                                    hk, hv, n = _hpush(hk, hv, n, p, v)
+                        break
+                    if not wet[vi, vj]:
+                        break
+                    s += 1
+    return cost.reshape((ny, nx)), length.reshape((ny, nx)), pred, src
+
+
+@njit(cache=True)
+def _flood(h, outlet):
+    """Priority flood from the outlet cells: each cell drains to the
+    neighbour it was flooded from (its lowest neighbour, pits filled).
+    Returns receivers (-1 at outlets) and the processing order."""
+    ny, nx = h.shape
+    N = ny * nx
+    rec = np.full(N, -1, np.int64)
+    order = np.empty(N, np.int64)
+    seen = np.zeros(N, np.bool_)
+    hk = np.empty(N + 64)
+    hv = np.empty(N + 64, np.int64)
+    n = 0
+    for k in range(N):
+        if outlet[k // nx, k % nx]:
+            seen[k] = True
+            hk, hv, n = _hpush(hk, hv, n, h[k // nx, k % nx], k)
+    m = 0
+    while n > 0:
+        f, u, n = _hpop(hk, hv, n)
+        order[m] = u
+        m += 1
+        ui = u // nx
+        uj = u - ui * nx
+        for q in range(8):
+            vi, vj = ui + OFF_I[q], uj + OFF_J[q]
+            if 0 <= vi < ny and 0 <= vj < nx:
+                v = vi * nx + vj
+                if not seen[v]:
+                    seen[v] = True
+                    rec[v] = u
+                    hk, hv, n = _hpush(hk, hv, n, max(h[vi, vj], f + 1e-5), v)
+    return rec, order[:m]
+
+
+@njit(cache=True)
+def _accum(rec, order, w):
+    a = w.copy()
+    for k in range(order.size - 1, -1, -1):
+        u = order[k]
+        if rec[u] >= 0:
+            a[rec[u]] += a[u]
+    return a
+
+
+@njit(cache=True)
+def _drain(rec, order, sea, A):
+    """Mouth cell (last cell before the sea) of every cell, and per cell the
+    largest and second largest donor areas and the main donor."""
+    N = rec.size
+    mouth = np.full(N, -1, np.int64)
+    for k in range(order.size):
+        u = order[k]
+        r = rec[u]
+        if r < 0:
+            continue
+        mouth[u] = u if sea[r] else mouth[r]
+    top1 = np.zeros(N)
+    top2 = np.zeros(N)
+    md = np.full(N, -1, np.int64)
+    for u in range(N):
+        r = rec[u]
+        if r < 0:
+            continue
+        a = A[u]
+        if a > top1[r]:
+            top2[r] = top1[r]
+            top1[r] = a
+            md[r] = u
+        elif a > top2[r]:
+            top2[r] = a
+    return mouth, top2, md
+
+
+# --------------------------------------------------------------------------
+# grid helpers
+
+_FFT_CACHE = {}
+
+
+def disk_kernel(r_m):
+    r = max(1, int(round(r_m / DX)))
+    y, x = np.ogrid[-r:r + 1, -r:r + 1]
+    return (x * x + y * y <= r * r).astype(np.float64)
+
+
+def conv_same(a, k):
+    """Linear 'same' convolution via real FFT (kernel spectra cached)."""
+    s = [sfft.next_fast_len(a.shape[d] + k.shape[d] - 1, real=True) for d in (0, 1)]
+    key = (k.shape, float(k.sum()), tuple(s))
+    if key not in _FFT_CACHE:
+        _FFT_CACHE[key] = sfft.rfft2(k, s)
+    out = sfft.irfft2(sfft.rfft2(a, s) * _FFT_CACHE[key], s)
+    o0, o1 = (k.shape[0] - 1) // 2, (k.shape[1] - 1) // 2
+    return out[o0:o0 + a.shape[0], o1:o1 + a.shape[1]]
+
+
+def blur(a, sigma_m):
+    """Gaussian blur with sigma in metres; decimated for large sigmas."""
+    f = max(1, int(sigma_m / DX / 6))
+    if f == 1:
+        return ndimage.gaussian_filter(a.astype(np.float64), sigma_m / DX)
+    n0, n1 = a.shape
+    m0, m1 = -(-n0 // f), -(-n1 // f)
+    p = np.pad(a.astype(np.float64), ((0, m0 * f - n0), (0, m1 * f - n1)), mode="edge")
+    c = ndimage.gaussian_filter(p.reshape(m0, f, m1, f).mean((1, 3)), sigma_m / DX / f)
+    return ndimage.zoom(c, f, order=1, grid_mode=True, mode="nearest")[:n0, :n1]
+
+
+def smooth_noise(shape, rng, sigma_m):
+    z = blur(rng.standard_normal(shape), sigma_m)
+    return z / (z.std() + 1e-9)
+
+
+def edt(m):
+    """Distance (m) from every cell to the nearest True cell of m."""
+    return ndimage.distance_transform_edt(~m) * DX if m.any() else np.full(m.shape, 1e9)
+
+
+def dist_to(points, shape):
+    """Distance (m) from every cell to the nearest of points [(i, j), ...]."""
+    if not len(points):
+        return np.full(shape, 1e9)
+    m = np.zeros(shape, bool)
+    for i, j in points:
+        m[i, j] = True
+    return edt(m)
+
+
+def window(shape, i, j, r):
+    i0, i1, j0, j1 = max(0, i - r), min(shape[0], i + r + 1), max(0, j - r), min(shape[1], j + r + 1)
+    yy, xx = np.ogrid[i0 - i:i1 - i, j0 - j:j1 - j]
+    return np.s_[i0:i1, j0:j1], (yy * yy + xx * xx) * DX * DX
+
+
+def block(score, i, j, r_m):
+    sl, d2 = window(score.shape, i, j, int(math.ceil(r_m / DX)))
+    score[sl][d2 <= r_m * r_m] = -np.inf
+
+
+def nms(cells, values, r_m, limit=99):
+    """Cells sorted by value (desc), dropping any within r_m of a kept one."""
+    out = []
+    for k in np.argsort(-np.asarray(values), kind="stable"):
+        c = cells[k]
+        if all(math.hypot(c[0] - o[0], c[1] - o[1]) * DX >= r_m for o, _ in out):
+            out.append((tuple(int(v) for v in c), float(values[k])))
+            if len(out) >= limit:
+                break
+    return out
+
+
+def gauss(x, mu, sd):
+    return np.exp(-((x - mu) / sd) ** 2)
+
+
+def cdist(a, b):
+    return math.hypot(a[0] - b[0], a[1] - b[1]) * DX
 
 
 # --------------------------------------------------------------------------
@@ -208,6 +642,7 @@ class Terrain:
         n = self.hf.shape[0]
         assert self.hf.shape == (n, n) and (n - 1) % C == 0, "square 4k+1 heightmap expected"
         self.n, self.half = n, (n - 1) * PX_FINE / 2
+        self.km2 = ((n - 1) * PX_FINE / 1000) ** 2
         gy, gx = np.gradient(self.hf, PX_FINE)
         s4 = np.hypot(gx, gy)
         del gy, gx
@@ -228,7 +663,6 @@ class Terrain:
             core = lab == np.argmax(np.bincount(lab.ravel())[1:]) + 1
         self.sea = wet & (ndimage.distance_transform_edt(~core) * DX <= R_SEA + DX)
         self.river = wet & ~self.sea
-        edt = lambda m: ndimage.distance_transform_edt(~m) * DX if m.any() else np.full(m.shape, 1e9)
         self.d_sea, self.d_river, self.d_water = edt(self.sea), edt(self.river), edt(wet)
         self.d_land = edt(~wet)                                      # for water cells: to the shore
         self.d_mouth = edt(self.river & ndimage.binary_dilation(self.sea, iterations=2))
@@ -261,23 +695,34 @@ class Terrain:
             self.depth_rank[m] = r
         self.coastal = 0.6 + 0.4 * np.exp(-self.d_sea / 4000)       # coastal lowland preference
         # contour directions for angles (gradient of the smoothed surface)
-        gy, gx = np.gradient(ndimage.gaussian_filter(self.h, 200 / DX), DX)
+        gy, gx = np.gradient(blur(self.h, 200), DX)
         self.gx, self.gy = gx, -gy                                   # east, north
-        gy, gx = np.gradient(ndimage.gaussian_filter(np.minimum(self.d_sea, 3000), 100 / DX), DX)
+        gy, gx = np.gradient(blur(np.minimum(self.d_sea, 3000), 100), DX)
         self.cx, self.cy = gx, -gy
-        self._disk = {}
+        self._disk, self._den = {}, {}
         self.fields = {"slope": self.slope, "land": self.land.astype(np.float32),
                        "dry_slope": np.where(self.land, self.slope, 0).astype(np.float32),
                        "flat3": (self.land & (self.slope < 0.03)).astype(np.float32),
                        "flat4": (self.land & (self.slope < 0.04)).astype(np.float32),
                        "rough4": (self.land & (self.slope >= 0.04)).astype(np.float32),
                        "steep20": (self.slope > 0.20).astype(np.float32),
-                       "steep25": (self.slope > 0.25).astype(np.float32)}
+                       "steep25": (self.slope > 0.25).astype(np.float32),
+                       "hilly": (self.relief >= 80).astype(np.float32)}
         self._plateaus()
+        self._hydro()
+        self._zones()
+        self._bays()
+        self._archipelagos(prefix)
+        self._hill_regions()
 
     def _plateaus(self):
         """Plateau tops: see PLATEAU. Sets rise (m above the lowest ground
-        within r_low), plateau mask and plateau_id (component label)."""
+        within r_low), plateau mask and plateau_id (component label). Two
+        kinds: flat tops (100 m mean slope < top_slope) with an escarpment
+        along >= rim of their edge, and tilted cuesta / mesa blocks (Danxia:
+        back slope up to block_slope) with a cliff (> 70 %) along >= cliff_rim
+        of their edge. Flat tops need a climbable way down to the lowland;
+        sites on either kind need a road (grade <= 10 %) to a town later."""
         P, nc = PLATEAU, self.nc
         hs = ndimage.gaussian_filter(self.h, 2)
         f = 4                                                        # on a 64 m grid for speed
@@ -285,40 +730,181 @@ class Terrain:
         low = np.repeat(np.repeat(low, f, 0), f, 1)[:nc, :nc]
         self.rise = self.h - np.maximum(low, 0.0)
         higher = ndimage.maximum_filter(hs, 2 * int(500 / DX) + 1) - hs
-        top = (self.land & (self.slope < 0.05) & (self.rise >= P["rise"][0]) & (self.rise <= P["rise"][1])
-               & (higher <= P["above"]))
-        lab, nl = ndimage.label(top)
-        self.plateau = np.zeros_like(top)
-        self.plateau_id = np.zeros(top.shape, int)
-        if not nl:
-            return
-        area = np.bincount(lab.ravel(), minlength=nl + 1) * DX * DX / 1e6
-        # escarpment: share of rim cells with steep ground within 160 m
-        rim = top & ~ndimage.binary_erosion(top)
-        steep = self.disk("steep20", 160) > 0.15
-        n_rim = np.bincount(lab[rim], minlength=nl + 1)
-        esc = np.bincount(lab[rim], weights=steep[rim], minlength=nl + 1) / np.maximum(n_rim, 1)
-        # a way down: climbable ground connects the top with lowland
-        cl, _ = ndimage.label(self.land & (self.slope < P["climb"]))
+        ds = self.disk("slope", 100)
+        cl, _ = ndimage.label(self.land & (self.slope < P["climb"]))   # a way down
         lowland = self.land & (self.rise < 20) & (self.slope < 0.04)
         reach_l = np.unique(cl[lowland])
         reach = np.isin(cl, reach_l[reach_l > 0])
-        ok = (area >= P["area"]) & (esc >= P["rim"])
-        ok[0] = False
-        self.plateau = top & ok[lab] & reach
-        self.plateau_id = np.where(self.plateau, lab, 0)
+        steep = self.disk("steep20", 160) > 0.15
+        cliff = ndimage.maximum_filter((self.slope > 0.7).astype(np.uint8), 2 * int(120 / DX) + 1) > 0
+        self.plateau = np.zeros(self.h.shape, bool)
+        self.plateau_id = np.zeros(self.h.shape, int)
+        n0 = 0
+        for top_s, rise0, above, edge, share, area_min, opening, way in (
+                (P["top_slope"], P["rise"][0], P["above"], steep, P["rim"], P["area"], 0, reach),
+                (P["block_slope"], P["block_rise"], P["block_above"], cliff, P["cliff_rim"], P["area"], 1, True)):
+            top = (self.land & (ds < top_s) & (self.rise >= rise0) & (self.rise <= P["rise"][1])
+                   & (higher <= above) & ~self.plateau)
+            if opening:
+                top = ndimage.binary_opening(top, iterations=opening)
+            lab, nl = ndimage.label(top)
+            if not nl:
+                continue
+            area = np.bincount(lab.ravel(), minlength=nl + 1) * DX * DX / 1e6
+            rim = top & ~ndimage.binary_erosion(top)
+            n_rim = np.bincount(lab[rim], minlength=nl + 1)
+            esc = np.bincount(lab[rim], weights=edge[rim], minlength=nl + 1) / np.maximum(n_rim, 1)
+            ok = (area >= area_min) & (esc >= share)
+            ok[0] = False
+            m = top & ok[lab] & way
+            self.plateau |= m
+            self.plateau_id = np.where(m, lab + n0, self.plateau_id)
+            n0 += nl + 1
+
+    def _hydro(self):
+        """Drainage on the 16 m grid, the sea as outlet (rivers included)."""
+        rec, order = _flood(self.h.astype(np.float64), self.sea)
+        cell_km2 = DX * DX / 1e6
+        A = _accum(rec, order, np.full(rec.size, cell_km2))
+        rel = _accum(rec, order, self.relief.ravel().astype(np.float64))
+        mouth, top2, md = _drain(rec, order, self.sea.ravel(), A)
+        sh = self.h.shape
+        self.rec, self.A = rec, A.reshape(sh)
+        self.up_relief = (rel * cell_km2 / A).reshape(sh)
+        self.mouth, self.top2, self.main_donor = mouth, top2.reshape(sh), md
+        self.chan = (self.A >= 2.0) & ~self.sea                      # streams with >= 2 km^2
+        self.d_chan = edt(self.chan)
+        # major drainage basins: catchments of mouths with >= 8 km^2
+        ok = mouth >= 0
+        mA = np.zeros(rec.size)
+        mA[ok] = A[mouth[ok]]
+        big = np.unique(mouth[ok & (mA >= 8.0)])
+        lab = np.zeros(rec.size, np.int64)
+        idx = np.searchsorted(big, mouth[ok])
+        idx = np.minimum(idx, max(0, big.size - 1))
+        hit = big.size > 0
+        if hit:
+            lab[ok] = np.where(big[idx] == mouth[ok], idx + 1, 0)
+        self.basin = lab.reshape(sh)
+        self.basin_mouths = [divmod(int(m), self.nc) for m in big]
+
+    def _zones(self):
+        """Provinces: range (the high ground, one area), karst (small steep
+        towers standing on a flat floor), mesa (plateau tops), hills, plain."""
+        land = ~self.wet
+        hs = blur(self.h, 400)
+        h_r = max(250.0, 0.4 * float(self.h.max()))
+        core = land & (hs >= h_r)
+        lab, nl = ndimage.label(core)
+        area = np.bincount(lab.ravel(), minlength=nl + 1) * DX * DX / 1e6
+        area[0] = 0
+        core = area[lab] >= 2.0
+        rng = (ndimage.binary_dilation(core, disk_kernel(400).astype(bool)) & land & (self.relief >= 80)
+               if core.any() else core)
+        # karst towers: small, prominent, steep-walled blobs
+        steep = self.slope > 0.45
+        lab, nl = ndimage.label(steep, structure=np.ones((3, 3)))
+        area = np.bincount(lab.ravel(), minlength=nl + 1) * DX * DX / 1e6
+        area[0] = 1e9
+        prom = self.h - ndimage.minimum_filter(self.h, 2 * int(300 / DX) + 1)
+        tower = steep & (area[lab] <= 0.35) & (prom >= 40)
+        self.fields["tower"] = tower.astype(np.float32)
+        self.fields["floor"] = (land & (self.slope < 0.04) & (self.rise < 30)).astype(np.float32)
+        karst = land & (self.disk("tower", 700) >= 0.03) & (self.disk("floor", 700) >= 0.25) & ~rng
+        karst = ndimage.binary_closing(karst, iterations=4) & land
+        lab, nl = ndimage.label(karst)
+        area = np.bincount(lab.ravel(), minlength=nl + 1) * DX * DX / 1e6
+        area[0] = 0
+        karst &= area[lab] >= 1.0
+        mesa = ndimage.binary_dilation(self.plateau, iterations=int(250 / DX)) & land & (self.rise >= 25)
+        hills = land & ((self.relief >= 60) | (self.dry_slope(300) >= 0.10))
+        z = np.full(self.h.shape, WATER, np.int8)
+        z[land] = PLAIN
+        z[hills] = HILLS
+        z[karst] = KARST
+        z[rng] = RANGE
+        z[mesa] = MESA
+        self.zone = z
+        self.karst_density = self.disk("tower", 1200)
+
+    def _bays(self):
+        """Bay depth: sea route (m) from the open sea (>= 1.2 km offshore or
+        at the map edge) to every sea cell."""
+        open_ = self.sea & ((self.d_land >= 1200) | (self.d_edge <= DX))
+        init = np.where(open_, 0.0, np.inf)
+        z = np.zeros(self.h.shape)
+        cost, *_ = _dijkstra(z, self.sea, np.zeros(self.h.shape, np.bool_), np.ones(self.h.shape), init, z,
+                             DX, 1e9, 0.0, 0.0, 1.0, 0.0, 0.0, -1, 0.0)
+        self.bay = np.where(np.isfinite(cost), cost, 0.0)
+
+    def _archipelagos(self, prefix):
+        """Clusters of small islands (Ha Long-style karst islands): islands
+        from MAP_islands.png (land off the main landmass) or the heightmap;
+        >= 4 islands of <= 0.6 km^2 within 600 m of each other."""
+        p = prefix + "_islands.png"
+        if os.path.exists(p):
+            m = np.asarray(Image.open(p)) > 127
+            isl = ndimage.uniform_filter(m.astype(np.float32), C + 1)[::C, ::C] > 0.3
+        else:
+            lab, nl = ndimage.label(~self.wet)
+            big = np.argmax(np.bincount(lab.ravel())[1:]) + 1 if nl else 0
+            isl = ~self.wet & (lab != big)
+        isl &= ~self.wet                     # (bridgeable islands count too)
+        self.islands = isl
+        self.archipelagos = []
+        lab, nl = ndimage.label(isl, structure=np.ones((3, 3)))
+        if not nl:
+            return
+        area = np.bincount(lab.ravel(), minlength=nl + 1) * DX * DX / 1e6
+        small = isl & (area[lab] <= 0.6)
+        cl, ncl = ndimage.label(ndimage.binary_dilation(small, disk_kernel(300).astype(bool)))
+        for k in range(1, ncl + 1):
+            reg = cl == k
+            ids = np.unique(lab[reg & isl])
+            ids = ids[ids > 0]
+            n_small = int((area[ids] <= 0.6).sum())
+            if n_small < 4:
+                continue
+            cells = isl & np.isin(lab, ids)
+            ii, jj = np.nonzero(cells)
+            self.archipelagos.append(dict(mask=cells, n=n_small, area=float(area[ids].sum()),
+                                          centre=(int(ii.mean()), int(jj.mean())), lab=lab, ids=ids))
+        self.archipelagos.sort(key=lambda a: -a["n"])
+
+    def _hill_regions(self):
+        """Hill, range and mesa country split into regions: hilly ground
+        without its flat valley floors, connected components, the big ones
+        split by major drainage basin; regions >= 3 km^2."""
+        z = self.zone
+        hilly = ((z == HILLS) | (z == RANGE) | (z == MESA)) & self.main
+        hilly &= self.disk("flat4", 250) < 0.5
+        hilly = ndimage.binary_opening(hilly, iterations=2)
+        lab, nl = ndimage.label(hilly)
+        key = lab.astype(np.int64) * 1000 + np.where(lab > 0, self.basin, 0)
+        area_c = np.bincount(lab.ravel(), minlength=nl + 1) * DX * DX / 1e6
+        key = np.where(area_c[lab] > 30, key, lab.astype(np.int64) * 1000)
+        u, inv = np.unique(key.ravel(), return_inverse=True)
+        inv = inv.reshape(key.shape)
+        area = np.bincount(inv.ravel()) * DX * DX / 1e6
+        self.regions = []
+        for k, val in enumerate(u):
+            if val == 0 or area[k] < 3.0:
+                continue
+            m = inv == k
+            zz = z[m]
+            maj = int(np.bincount(zz[zz != WATER], minlength=6).argmax())
+            ii, jj = np.nonzero(m)
+            self.regions.append(dict(mask=m, area=float(area[k]), zone=maj, centre=(int(ii.mean()), int(jj.mean()))))
+        self.regions.sort(key=lambda r: -r["area"])
 
     def disk(self, name, r_m):
         """Mean of a field over a disk of radius r_m (m), memoised."""
         key = (name, r_m)
         if key not in self._disk:
-            r = max(1, int(round(r_m / DX)))
-            y, x = np.ogrid[-r:r + 1, -r:r + 1]
-            k = (x * x + y * y <= r * r).astype(np.float32)
-            a = self.fields[name].astype(np.float32)
-            num = signal.fftconvolve(a, k, mode="same")
-            den = signal.fftconvolve(np.ones_like(a), k, mode="same")
-            self._disk[key] = num / den
+            k = disk_kernel(r_m)
+            if r_m not in self._den:
+                self._den[r_m] = conv_same(np.ones(self.h.shape), k)
+            self._disk[key] = conv_same(self.fields[name].astype(np.float64), k) / self._den[r_m]
         return self._disk[key]
 
     def dry_slope(self, r_m):
@@ -350,6 +936,29 @@ class Terrain:
                     dry=float(dry.mean()), d_sea=float(self.d_sea[c]), rise=float(self.rise[c]),
                     main=bool(self.main[c]))
 
+    def water_run(self, a, b):
+        """Longest water run (m) on the straight line between cells a and b
+        (4 m samples) and whether a run >= 60 m has a bank below low_bank."""
+        (xa, ya), (xb, yb) = self.xy(*a), self.xy(*b)
+        n = max(2, int(math.hypot(xb - xa, yb - ya) / PX_FINE) + 1)
+        t = np.linspace(0, 1, n)
+        ii = np.clip(np.round((self.half - (ya + t * (yb - ya))) / PX_FINE).astype(int), 0, self.n - 1)
+        jj = np.clip(np.round((xa + t * (xb - xa) + self.half) / PX_FINE).astype(int), 0, self.n - 1)
+        hw = self.hf[ii, jj]
+        w = np.concatenate([[False], hw < 0, [False]])
+        starts = np.flatnonzero(w[1:] & ~w[:-1])
+        ends = np.flatnonzero(~w[1:] & w[:-1])
+        step = math.hypot(xb - xa, yb - ya) / (n - 1)
+        longest, low = 0.0, False
+        for s, e in zip(starts, ends):
+            run = (e - s) * step
+            longest = max(longest, run)
+            if run >= 60:
+                ba = hw[max(0, s - 10):s].max() if s > 0 else 99.0
+                bb = hw[e:e + 10].max() if e < n else 99.0
+                low |= min(ba, bb) < ROUTE["low_bank"]
+        return longest, low
+
 
 def site_check(T, x, y, kind, site=""):
     """The 4 m check shared by selection and validation. kind = "town" or an
@@ -357,9 +966,10 @@ def site_check(T, x, y, kind, site=""):
     if kind == "town":
         st = T.stats(x, y, TOWN["r_fp"])
         bad = []
+        rough, dry, slope = (TOWN["rough"], TOWN["dry"], TOWN["slope"]) if site != "loose" else TOWN["loose"]
         if st["h"] <= 0.5:
             bad.append(f"not on dry land (h {st['h']:.2f})")
-        if st["rough"] > TOWN["rough"] or st["dry"] < TOWN["dry"] or st["slope"] >= TOWN["slope"]:
+        if st["rough"] > rough or st["dry"] < dry or st["slope"] >= slope:
             bad.append(f"footprint rough {st['rough']:.2f}, dry {st['dry']:.2f}, slope {st['slope']:.3f}")
         if not st["main"]:
             bad.append("not road-connected to the mainland")
@@ -382,35 +992,387 @@ def site_check(T, x, y, kind, site=""):
         bad.append(f"core steeper than {core[1]:.2f}")
     if site == "plateau" and st["rise"] < PLATEAU["rise"][0] - 10:
         bad.append(f"only {st['rise']:.0f} m above the lowland")
-    if not st["main"]:
+    if not st["main"] and site != "island":          # island sites ship by water
         bad.append("not road-connected to the mainland")
     return st, bad
 
 
-def smooth_noise(shape, rng, sigma_m):
-    z = ndimage.gaussian_filter(rng.standard_normal(shape).astype(np.float32), sigma_m / DX)
-    return z / (z.std() + 1e-9)
+# --------------------------------------------------------------------------
+# routes
+
+class Router:
+    """Road routes (grade <= 10 %, short bridges, no tunnels) and chain
+    routes (roads that pay for the range and hills, plus the sea by ship)."""
+
+    def __init__(self, T):
+        self.T = T
+        self.h = T.h.astype(np.float64)
+        self.ok = T.h > 0.25
+        self.one = np.ones(T.h.shape)
+        z = T.zone
+        self.chain_mult = np.select([z == RANGE, z == HILLS, z == KARST, z == MESA], [1.6, 1.15, 1.1, 1.3], 1.0)
+        self.no = np.zeros(T.h.shape, np.bool_)
+        self.zero = np.zeros(T.h.shape)
+        self.shore = self.ok & ndimage.binary_dilation(T.wet, structure=np.ones((3, 3)))
+        self._cache = {}
+        self.calls = 0
+
+    def run(self, init, init_len=None, mode="road", target=-1):
+        self.calls += 1
+        if init_len is None:
+            init_len = np.zeros(init.shape)
+        if mode == "sea":
+            return _dijkstra(self.zero, self.T.wet, self.no, self.one, init, init_len, DX, 1e9, 0.0, 0.0, 1.0,
+                             0.0, 0.0, target, 1.0)
+        mult, kg = (self.one, ROUTE["kg"]) if mode == "road" else (self.chain_mult, 1.0)
+        return _dijkstra(self.h, self.ok, self.T.wet, mult, init, init_len, DX, ROUTE["grade"], kg,
+                         ROUTE["bridge"], ROUTE["bridge_cost"], ROUTE["low_bank"], ROUTE["low_pen"], target,
+                         1.0 if mode == "road" else 0.0)
+
+    def init_at(self, cells, r_m=0.0):
+        """Init cost 0 at the cells (or the passable cells within r_m)."""
+        init = np.full(self.T.h.shape, np.inf)
+        for i, j in cells:
+            if r_m:
+                sl, d2 = window(init.shape, i, j, int(r_m / DX) + 1)
+                init[sl][(d2 <= r_m * r_m) & self.ok[sl]] = 0.0
+            init[i, j] = 0.0
+        return init
+
+    def route(self, a, b):
+        """Road route between cells a and b: length, bridges, path."""
+        init = self.init_at([a], 48.0)
+        cost, length, pred, _ = self.run(init, mode="road", target=b[0] * self.T.nc + b[1])
+        L = float(length[b])
+        path, br, low = [], 0.0, False
+        if np.isfinite(L):
+            u = b[0] * self.T.nc + b[1]
+            while u >= 0:
+                path.append(divmod(int(u), self.T.nc))
+                u = pred[u]
+            for p, q in zip(path, path[1:]):
+                d = cdist(p, q)
+                if d > 2.3 * DX:
+                    br = max(br, d)
+                    low |= min(self.h[p], self.h[q]) < ROUTE["low_bank"]
+        return dict(length=L, path=path[::-1], bridge=br, low_bridge=low)
+
+    def chain_field(self, land, water=()):
+        """Chain route field from industries at land cells and water cells:
+        cost, length (m) and the member cell (flat index) each cell reaches
+        first. Water members ship to the nearest landing (+ landing cost)."""
+        key = (tuple(sorted(land)), tuple(sorted(water)))
+        if key in self._cache:
+            return self._cache[key]
+        nc = self.T.nc
+        init = self.init_at(land)
+        init_len = np.zeros(init.shape)
+        member0 = np.full(init.shape, -1, np.int64)
+        for i, j in land:
+            member0[i, j] = i * nc + j
+        if water:
+            init_s = np.full(init.shape, np.inf)
+            for i, j in water:
+                init_s[i, j] = 0.0
+            s_cost, s_len, _, s_src = self.run(init_s, mode="sea")
+            s_src = s_src.reshape(nc, nc)
+            best = np.full(init.shape, np.inf)
+            blen = np.zeros(init.shape)
+            bsrc = np.full(init.shape, -1, np.int64)
+            for di in (-1, 0, 1):
+                for dj in (-1, 0, 1):
+                    if di == 0 and dj == 0:
+                        continue
+                    sc = np.full(init.shape, np.inf)
+                    sl_d = np.s_[max(0, di):nc + min(0, di), max(0, dj):nc + min(0, dj)]
+                    sl_s = np.s_[max(0, -di):nc + min(0, -di), max(0, -dj):nc + min(0, -dj)]
+                    sc[sl_s] = s_cost[sl_d]
+                    sln = np.zeros(init.shape)
+                    sln[sl_s] = s_len[sl_d]
+                    ssr = np.full(init.shape, -1, np.int64)
+                    ssr[sl_s] = s_src[sl_d]
+                    m = self.shore & (sc < best)
+                    best[m], blen[m], bsrc[m] = sc[m], sln[m], ssr[m]
+            m = np.isfinite(best) & (best + ROUTE["landing"] < init)
+            init[m] = best[m] + ROUTE["landing"]
+            init_len[m] = blen[m] + DX
+            member0[m] = bsrc[m]
+        cost, length, _, src = self.run(init, init_len, mode="chain")
+        member = np.where(src >= 0, member0.ravel()[np.maximum(src, 0)], -1).reshape(init.shape)
+        out = (cost.astype(np.float32), length.astype(np.float32), member.astype(np.int64))
+        self._cache[key] = out
+        return out
 
 
-def dist_to(points, shape):
-    """Distance (m) from every cell to the nearest of points [(i, j), ...]."""
-    if not points:
-        return np.full(shape, 1e9)
-    m = np.ones(shape, bool)
-    for i, j in points:
-        m[i, j] = False
-    return ndimage.distance_transform_edt(m) * DX
+def prim_mst(pts):
+    """Euclidean minimum spanning tree (Prim), edges (a, b) in build order."""
+    n = len(pts)
+    if n < 2:
+        return []
+    P = np.array(pts, float)
+    D = np.hypot(P[:, None, 0] - P[None, :, 0], P[:, None, 1] - P[None, :, 1])
+    inside = np.zeros(n, bool)
+    inside[0] = True
+    best, frm = D[0].copy(), np.zeros(n, int)
+    edges = []
+    for _ in range(n - 1):
+        b = np.where(inside, np.inf, best)
+        k = int(np.argmin(b))
+        edges.append((int(frm[k]), k))
+        inside[k] = True
+        upd = D[k] < best
+        best[upd], frm[upd] = D[k][upd], k
+    return edges
 
 
-def window(shape, i, j, r):
-    i0, i1, j0, j1 = max(0, i - r), min(shape[0], i + r + 1), max(0, j - r), min(shape[1], j + r + 1)
-    yy, xx = np.ogrid[i0 - i:i1 - i, j0 - j:j1 - j]
-    return np.s_[i0:i1, j0:j1], (yy * yy + xx * xx) * DX * DX
+def edge_check(T, R, a, b):
+    """Checks for one street connection between town cells a and b:
+    a road route (grade <= 10 %, bridges <= 150 m) no longer than ratio x
+    straight + slack; and where the straight line crosses more than
+    water_run m of water, the route must stay near the line (<= detour x
+    straight + 200 m: a short bridge close by). Calibrated on the game log:
+    Lufeng-Nan'an (344 m of water on the line, road x0.98) connected,
+    Sanrao-Nan'an (296 m, road x2.2 around the bay) did not."""
+    D = cdist(a, b)
+    water, low = T.water_run(a, b)
+    r = R.route(a, b)
+    L = r["length"]
+    why = []
+    if not np.isfinite(L):
+        why.append("no road route (grade <= 10 %, bridges <= 150 m)")
+    elif L > ROUTE["ratio"] * D + ROUTE["slack"]:
+        why.append(f"route {L / 1000:.1f} km > {ROUTE['ratio']} x straight + {ROUTE['slack'] / 1000:.0f} km")
+    elif water > ROUTE["water_max"]:
+        why.append(f"{water:.0f} m of water on the straight line")
+    elif water > ROUTE["water_run"] and L > ROUTE["detour"] * D + 200:
+        why.append(f"{water:.0f} m of water on the straight line and the road detours x{L / D:.2f}")
+    ok = not why
+    warn = (low and water >= 60) or r["low_bridge"] or water > ROUTE["water_run"]
+    return dict(D=D, water=water, low=low, L=L, ratio=L / max(D, 1.0), ok=ok, warn=warn, why=why,
+                path=r["path"], bridge=r["bridge"], low_bridge=r["low_bridge"])
 
 
-def block(score, i, j, r_m):
-    sl, d2 = window(score.shape, i, j, int(math.ceil(r_m / DX)))
-    score[sl][d2 <= r_m * r_m] = -np.inf
+# --------------------------------------------------------------------------
+# town sites
+
+def town_mask(T, h_max, edge=None, shore=None, loose=False):
+    rough = T.disk("rough4", TOWN["r_fp"])
+    dry = T.disk("land", TOWN["r_fp"])
+    ms = T.dry_slope(TOWN["r_fp"])
+    r_max, d_min, s_max = TOWN["loose"] if loose else (TOWN["rough"], TOWN["dry"], TOWN["slope"])
+    return (T.land & T.main & (T.slope < TOWN["flat_s"] + 0.01 * loose) & (rough <= r_max) & (dry >= d_min)
+            & (ms < s_max) & (T.d_water >= (shore or TOWN["shore"])) & (T.h < h_max)
+            & (T.d_edge >= (edge or TOWN["edge"])) & (T.zone != RANGE) & (T.zone != MESA))
+
+
+def town_quality(T):
+    """Room to grow: flat footprint, open plain or valley, water access."""
+    rough = T.disk("rough4", TOWN["r_fp"])
+    plain = T.disk("flat4", 2000)
+    acc = np.maximum(np.exp(-np.maximum(T.d_sea - 300, 0) / 1500), np.exp(-np.maximum(T.d_river - 150, 0) / 800))
+    return (1 - rough) ** 2 * T.disk("land", TOWN["r_fp"]) * (0.3 + plain) * (0.55 + 0.45 * acc) * np.exp(-T.h / 300)
+
+
+def snap(T, ok, tq, anchor, r_m, pref=None, tries=12):
+    """Best town footprint within r_m of the anchor that passes the 4 m check."""
+    i, j = anchor
+    sl, d2 = window(T.h.shape, i, j, int(r_m / DX) + 1)
+    s = tq[sl] * np.exp(-d2 / (0.75 * r_m) ** 2)
+    if pref is not None:
+        s = s * pref[sl]
+    s = np.where(ok[sl] & (d2 <= r_m * r_m), s, -np.inf)
+    for _ in range(tries):
+        k = int(np.argmax(s))
+        if not np.isfinite(s.flat[k]):
+            return None
+        a, b = divmod(k, s.shape[1])
+        c = (a + sl[0].start, b + sl[1].start)
+        if not site_check(T, *T.xy(*c), "town")[1]:
+            return c
+        block(s, a, b, 64.0)
+    return None
+
+
+def find_sites(T, R, rng):
+    """Candidate town sites by geography. Returns a list of dicts
+    {kind, ij, anchor, prio, size, note}."""
+    ok_lo, ok_up = town_mask(T, TOWN["h_max"]), town_mask(T, TOWN["h_up"])
+    tq = town_quality(T)
+    tq = tq / max(1e-9, float(tq[ok_lo].max()) if ok_lo.any() else 1.0)
+    sites = []
+    nc = T.nc
+
+    def add(kind, anchor, prio, note, ok=ok_lo, pref=None, r_m=None, size=None):
+        c = snap(T, ok, tq, anchor, r_m or SITES[kind][4], pref)
+        if c is None:
+            return False
+        sites.append(dict(kind=kind, ij=c, anchor=anchor, prio=float(prio), note=note,
+                          size=size or SITES[kind][3], q=float(tq[c])))
+        return True
+
+    by_water = np.exp(-T.d_water / 500)
+    # river mouths: the river's last cell before the sea; where the bay
+    # around is enclosed it is the head of the estuary = the lowest point a
+    # bridge (<= 160 m of water) can cross the river
+    seaf = T.sea.ravel()
+    A = T.A.ravel()
+    r = T.rec
+    m = (r >= 0) & ~seaf
+    m[m] = seaf[r[m]]
+    cand = np.flatnonzero(m & (A >= 8.0))
+    mouths = nms([divmod(int(k), nc) for k in cand], A[cand], 2000.0, 8)
+    T.mouths = mouths
+    a_main = mouths[0][1] if mouths else 1.0
+    for rank, (c, a) in enumerate(mouths):
+        encl = T.disk("land", 1500)[c]
+        kind = "estuary" if encl >= 0.45 else "mouth"
+        prio = SITES[kind][2] * (a / a_main) ** 0.35 * (1.25 if rank == 0 else 1.0)
+        size = SITES[kind][3] * (1.2 if rank == 0 else 0.75 + 0.25 * (a / a_main) ** 0.5)
+        add(kind, c, prio, f"{'main ' if rank == 0 else ''}river, {a:.0f} km^2", pref=by_water, size=size)
+    # delta market town: on the flat delta plain of the main river, inland
+    # of the coast, by a channel, away from the estuary town
+    if mouths:
+        c0 = mouths[0][0]
+        d0 = dist_to([c0], T.h.shape)
+        delta = ok_lo & (T.slope < 0.03) & (T.h < 8) & (d0 <= 7000) & (d0 >= 2500) & (T.d_sea >= 700)
+        if delta.any():
+            s = np.where(delta, T.disk("flat3", 1500) * np.exp(-d0 / 5000) * np.exp(-T.d_chan / 1000) * tq, -np.inf)
+            add("delta", np.unravel_index(int(np.argmax(s)), s.shape), SITES["delta"][2], "main river delta plain",
+                r_m=400.0)
+    near_mouth = dist_to([c for c, _ in mouths], T.h.shape)
+    # confluences: two streams of >= 3 km^2 meet on a valley floor
+    cf = (T.top2 >= 3.0) & ~T.sea & (T.zone != RANGE) & (T.zone != MESA) & (T.h < TOWN["h_up"]) & (near_mouth > 1500)
+    cells = np.argwhere(cf)
+    for c, a in nms(cells, T.top2[cf], 1500.0, 10):
+        add("confluence", c, SITES["confluence"][2] * min(1.25, (a / 8.0) ** 0.25), f"tributary {a:.0f} km^2",
+            ok=ok_up, pref=np.exp(-T.d_water / 400))
+    # valley mouths: a stream from the hills enters the open plain
+    open1 = T.disk("flat4", 1000)
+    near_hills = ndimage.maximum_filter(T.relief, 2 * int(1000 / DX) + 1) >= 150
+    q = (T.chan & (T.A >= 3.0) & (open1 >= 0.45) & near_hills & (T.up_relief >= 90)
+         & (T.zone != RANGE) & (T.zone != MESA)).ravel()
+    md = T.main_donor
+    entry = q & ~np.where(md >= 0, q[np.maximum(md, 0)], False)
+    cells = np.argwhere(entry.reshape(T.h.shape) & (near_mouth > 1500))
+    if len(cells):
+        val = T.A[cells[:, 0], cells[:, 1]] ** 0.4 * T.up_relief[cells[:, 0], cells[:, 1]] / 150
+        for c, v in nms(cells, val, 1800.0, 10):
+            add("valley", c, SITES["valley"][2] * min(1.2, 0.6 + 0.2 * v), f"from {T.up_relief[c]:.0f} m relief hills",
+                ok=ok_up)
+    # basins: inland flats ringed by hills; the town at the pole of the flat
+    fl = ndimage.binary_opening(T.land & (T.slope < 0.04) & (T.d_sea >= 2500), iterations=2)
+    lab, nl = ndimage.label(fl)
+    if nl:
+        area = np.bincount(lab.ravel(), minlength=nl + 1) * DX * DX / 1e6
+        inner = ndimage.distance_transform_edt(fl)
+        poles = ndimage.maximum_position(inner, lab, np.arange(1, nl + 1))
+        encl = T.disk("hilly", 2500)
+        for k, c in enumerate(poles, 1):
+            if area[k] >= 1.0 and encl[c] >= 0.35 and T.zone[c] != MESA:
+                add("basin", c, SITES["basin"][2] * min(1.3, (area[k] / 3) ** 0.25), f"{area[k]:.1f} km^2 basin",
+                    ok=ok_up)
+    # passes between major drainage basins; gateway towns at the foot of
+    # each side, by road (grade <= 10 %) from the saddle
+    T.passes = []
+    b = T.basin
+    keys, hs, loc = [], [], []
+    for sl_a, sl_b in ((np.s_[:-1, :], np.s_[1:, :]), (np.s_[:, :-1], np.s_[:, 1:])):
+        la, lb = b[sl_a], b[sl_b]
+        mm = (la != lb) & (la > 0) & (lb > 0)
+        if not mm.any():
+            continue
+        ha, hb = T.h[sl_a][mm], T.h[sl_b][mm]
+        lo_, hi_ = np.minimum(la[mm], lb[mm]), np.maximum(la[mm], lb[mm])
+        ii, jj = np.nonzero(mm)
+        keys.append(lo_ * 1000 + hi_)
+        hs.append(np.maximum(ha, hb))
+        loc.append(np.where(ha >= hb, ii * nc + jj, (ii + (sl_b[0].start or 0)) * nc + jj + (sl_b[1].start or 0)))
+    if keys:
+        keys, hs, loc = np.concatenate(keys), np.concatenate(hs), np.concatenate(loc)
+        o = np.lexsort((hs, keys))
+        first = np.r_[True, keys[o][1:] != keys[o][:-1]]
+        rng_near = edt(T.zone == RANGE)
+        for k in o[first]:
+            if hs[k] < 120:
+                continue
+            c = divmod(int(loc[k]), nc)
+            sides = (int(keys[k] // 1000), int(keys[k] % 1000))
+            _, L, _, _ = R.run(R.init_at([c], 120.0))
+            got = []
+            for side in sides:
+                m2 = ok_up & (b == side) & (L >= 500) & (L <= 7000) & (T.h <= hs[k] - 60)
+                if m2.any():
+                    s = np.where(m2, tq * np.exp(-L / 2500), -np.inf)
+                    got.append(np.unravel_index(int(np.argmax(s)), s.shape))
+            if len(got) < 2:          # not a road pass
+                continue
+            in_range = rng_near[c] <= 1500
+            T.passes.append((c, float(hs[k]), in_range))
+            for g in got:
+                add("gateway", g, SITES["gateway"][2] * (1.15 if in_range else 0.8),
+                    f"foot of the {hs[k]:.0f} m {'range' if in_range else 'hill'} pass", ok=ok_up)
+    # karst river towns: flat floor among the towers, by the river
+    K = T.zone == KARST
+    if K.any():
+        Kd = ndimage.binary_dilation(K, iterations=int(400 / DX))
+        near_r = (T.d_river <= 600) | (T.d_chan <= 300)
+        s = np.where(ok_lo & Kd & near_r, tq * (0.2 + 10 * T.karst_density) * np.exp(-T.d_water / 600), -np.inf)
+        for _ in range(3):
+            k = int(np.argmax(s))
+            if not np.isfinite(s.flat[k]):
+                break
+            c = divmod(k, nc)
+            if add("karst", c, SITES["karst"][2], f"{T.karst_density[c] * 100:.0f}% towers around"):
+                block(s, *c, 3000.0)
+            else:
+                block(s, *c, 300.0)
+    # bay heads and coves: inner ends of sea arms (by sea route from the
+    # open sea), not river mouths; fishing towns (ports are player-built)
+    shore_sea = T.sea & (T.d_land <= 1.5 * DX)
+    g = np.where(shore_sea, T.bay, 0.0)
+    heads = shore_sea & (g >= ndimage.maximum_filter(g, 2 * int(1200 / DX) + 1) - 1e-6) & (g >= 800)
+    cells = np.argwhere(heads & (near_mouth > 2000))
+    if len(cells):
+        for c, gd in nms(cells, g[heads & (near_mouth > 2000)], 2000.0, 12):
+            kind = "bayhead" if gd >= 2000 else "cove"
+            add(kind, c, SITES[kind][2] * min(1.3, (gd / 2500) ** 0.3), f"{gd / 1000:.1f} km into the bay",
+                pref=np.exp(-T.d_sea / 600))
+    # karst-bay towns: on the mainland shore facing each island archipelago
+    for k, arch in enumerate(T.archipelagos):
+        d_a = edt(arch["mask"])
+        coast = T.main & ~T.islands & (T.d_sea <= 400) & (d_a <= 5000)
+        if not coast.any():
+            continue
+        pref = np.exp(-d_a / 2000) * np.exp(-T.d_sea / 700)
+        cells = np.argwhere(coast)                       # a few anchors along the facing shore
+        for c, v in nms(cells, -d_a[coast], 2000.0, 3):
+            for ok_, r_ in ((ok_lo & ~T.islands, 1500.0), (ok_up & ~T.islands, 2500.0),
+                            (town_mask(T, 400, 600, 84) & ~T.islands, 3000.0)):
+                if add("islands", c, SITES["islands"][2] * float(np.exp(v / 4000)), f"faces {arch['n']} karst islands",
+                       ok=ok_, pref=pref, r_m=r_):
+                    break
+    # generic coastal-plain, plain and hill-valley towns, spread over the
+    # flats; looser height / edge / shore limits as fallbacks
+    noise = np.clip(1 + 0.15 * smooth_noise(T.h.shape, rng, 600), 0.6, 1.4)
+    taken = np.zeros(T.h.shape, bool)
+    for f, (h_max, edge, shore, loose) in ((1.0, (TOWN["h_max"], None, None, False)), (0.75, (250, 800, None, False)),
+                                           (0.55, (400, 600, 84, False)), (0.4, (400, 600, 84, True))):
+        ok = town_mask(T, h_max, edge, shore, loose) & ~taken
+        s = np.where(ok, tq * noise, -np.inf)
+        st = "loose" if loose else ""
+        picks, _ = pick(s, 80, 1100.0, lambda i, j: not site_check(T, *T.xy(i, j), "town", st)[1], tries=200)
+        for c in picks:
+            kind = ("upland" if loose else "coast" if T.d_sea[c] < 2000
+                    else "upland" if T.zone[c] == HILLS or T.h[c] > 100 else "plain")
+            sites.append(dict(kind=kind, ij=c, anchor=c, prio=f * SITES[kind][2] * (0.5 + 0.5 * float(tq[c])),
+                              note=f"{T.d_sea[c] / 1000:.1f} km from the sea, h {T.h[c]:.0f} m"
+                              + (", small (rougher footprint)" if loose else ""),
+                              size=SITES[kind][3] * (0.8 if loose else 1.0), q=float(tq[c]), check=st))
+            sl, d2 = window(T.h.shape, *c, int(1100 / DX) + 1)
+            taken[sl] |= d2 <= 1100 ** 2
+    for k, s_ in enumerate(sites):
+        s_["id"] = k
+    return sites
 
 
 def pick(score, n, spacing, accept, repel=0.0, tries=400):
@@ -437,94 +1399,170 @@ def pick(score, n, spacing, accept, repel=0.0, tries=400):
     return pts, fails
 
 
-def contour_angle(gx, gy, rng, eps=0.004):
-    """Angle in (-pi/2, pi/2] of the contour through a point (long side
-    along the contour), random where the ground is level."""
-    if math.hypot(gx, gy) < eps:
-        return float(rng.uniform(-math.pi / 2, math.pi / 2))
-    a = math.atan2(gy, gx) + math.pi / 2
-    return (a + math.pi / 2) % math.pi - math.pi / 2
+TYPE_ORDER = ["estuary", "delta", "mouth", "islands", "basin", "karst", "gateway", "confluence", "valley",
+              "bayhead", "cove"]
 
 
-def gauss(x, mu, sd):
-    return np.exp(-((x - mu) / sd) ** 2)
+class TownPicker:
+    """Sites are added best first - one of each type, every karst-bay town,
+    then by priority with diversity and spread - and each is kept only if
+    the editor's street MST of the towns so far still passes edge_check on
+    every edge (towns across a wide bay or behind a ridge from their nearest
+    neighbour are skipped). Among the next few candidates the one adding the
+    fewest low-bank / long water crossings wins. Spacing >= TOWN spacing,
+    relaxed to min_spacing when short of sites. gap_fill() later adds small
+    towns in land still free (after the industries are placed)."""
+
+    def __init__(self, T, R, sites, avoid=()):
+        self.T, self.R, self.sites, self.avoid = T, R, sites, list(avoid)
+        self.cache, self.chosen, self.skipped = {}, [], set()
+
+    def free(self, s, sel, sp):
+        return (all(cdist(s["ij"], t["ij"]) >= sp for t in sel)
+                and all(cdist(s["ij"], a) >= 1300.0 for a in self.avoid))
+
+    @staticmethod
+    def eff(s, sel):
+        same = sum(t["kind"] == s["kind"] for t in sel)
+        dn = min((cdist(s["ij"], t["ij"]) for t in sel), default=9e9)
+        return s["prio"] * 0.78 ** same * (0.55 + 0.45 * min(1.0, dn / 5000.0))
+
+    def check(self, a, b):
+        key = (min(a["id"], b["id"]), max(a["id"], b["id"]))
+        if key not in self.cache:
+            self.cache[key] = edge_check(self.T, self.R, a["ij"], b["ij"])
+        return self.cache[key]
+
+    def evaluate(self, sel):
+        edges = prim_mst([s["ij"] for s in sel])
+        res = [self.check(sel[a], sel[b]) for a, b in edges]
+        return (sum(not r["ok"] for r in res), sum(r["warn"] for r in res)), edges, res
+
+    def fits(self, s):
+        return self.evaluate(self.chosen + [s])[0][0] == 0
+
+    def next_town(self, sp, k=3):
+        """Of the first k free sites (by effective priority) that keep every
+        MST edge passing, the one with the fewest crossing warnings."""
+        sel = self.chosen
+        cs = sorted((s for s in self.sites if s not in sel and self.free(s, sel, sp)), key=lambda s: -self.eff(s, sel))
+        ok = []
+        for s in cs:
+            sc, _, _ = self.evaluate(sel + [s])
+            if sc[0] == 0:
+                ok.append((sc[1], len(ok), s))
+                if len(ok) >= k:
+                    break
+            else:
+                self.skipped.add(s["id"])
+        return min(ok, key=lambda o: (o[0], o[1]))[2] if ok else None
+
+    def choose(self, n):
+        for sp in (TOWN["spacing"], TOWN["min_spacing"]):
+            if len(self.chosen) >= n:
+                break
+            if self.chosen:
+                log(f"  towns: spacing relaxed to {sp:.0f} m")
+            else:
+                for kind in TYPE_ORDER + ["islands"] * 3:
+                    cs = sorted((s for s in self.sites if s["kind"] == kind and s not in self.chosen
+                                 and self.free(s, self.chosen, sp)), key=lambda s: -s["prio"])[:3]
+                    for s in cs:
+                        if len(self.chosen) < n and self.fits(s):
+                            self.chosen.append(s)
+                            break
+            while len(self.chosen) < n:
+                s = self.next_town(sp)
+                if s is None:
+                    break
+                self.chosen.append(s)
+        return list(self.chosen)
+
+    def gap_fill(self, n, keep_off=(), gap=1000.0):
+        """Small towns on footprints still free: >= min_spacing from towns,
+        >= gap from the cells keep_off (industries), MST still passing."""
+        T, new = self.T, []
+        tq = town_quality(T)
+        pts = list(keep_off) + self.avoid
+        off = dist_to(pts, T.h.shape) if pts else None
+        for st, ok in (("", town_mask(T, 400, 600, 84)), ("loose", town_mask(T, 400, 600, 84, True))):
+            while len(self.chosen) < n:
+                m = ok & (dist_to([s["ij"] for s in self.chosen], T.h.shape) >= TOWN["min_spacing"])
+                if off is not None:
+                    m &= off >= max(gap, 1300.0 if not keep_off else gap)
+                picks, _ = pick(np.where(m, tq, -np.inf), 12, TOWN["min_spacing"],
+                                lambda i, j: not site_check(T, *T.xy(i, j), "town", st)[1], tries=150)
+                added = False
+                for c in picks:
+                    kind = "coast" if T.d_sea[c] < 2000 else "upland" if T.zone[c] == HILLS or T.h[c] > 100 else "plain"
+                    s = dict(kind=kind if not st else "upland", ij=c, anchor=c, prio=0.5, size=0.75,
+                             q=float(tq[c]), check=st, id=len(self.sites), gapfill=True,
+                             note=f"gap fill, {T.d_sea[c] / 1000:.1f} km from the sea, h {T.h[c]:.0f} m"
+                             + (", rougher footprint" if st else ""))
+                    self.sites.append(s)
+                    if self.fits(s):
+                        self.chosen.append(s)
+                        new.append(s)
+                        added = True
+                        break
+                    self.skipped.add(s["id"])
+                if not added:
+                    break
+        return new
+
+    def report(self, n):
+        sk = self.skipped - {s["id"] for s in self.chosen}
+        if sk:
+            log(f"  towns: {len(sk)} candidate sites skipped - their street connection would fail")
+        if len(self.chosen) < n:
+            log(f"  towns: only {len(self.chosen)}/{n} sites - not enough flat, dry, connected land "
+                f"{TOWN['min_spacing'] / 1000:.1f} km apart (footprint {TOWN['r_fp']:.0f} m)")
+
+    def result(self):
+        edges = prim_mst([s["ij"] for s in self.chosen])
+        return edges, [edge_check(self.T, self.R, self.chosen[a]["ij"], self.chosen[b]["ij"]) for a, b in edges]
 
 
-# --------------------------------------------------------------------------
-# towns
-
-def place_towns(T, n, rng, avoid=()):
-    """Greedy town sites; `avoid` = industry cells reserved beforehand (towns
-    keep 1.2 km from them, the gap of a 'far' industry)."""
-    rough = T.disk("rough4", TOWN["r_fp"])
-    dry = T.disk("land", TOWN["r_fp"])
-    ms = T.dry_slope(TOWN["r_fp"])
-    plain = T.disk("flat4", 2000)                    # openness of the plain or valley
-    acc_sea = np.exp(-np.maximum(T.d_sea - 300, 0) / 1500)
-    acc_riv = np.exp(-np.maximum(T.d_river - 150, 0) / 800)
-    acc = np.maximum(acc_sea, acc_riv)
-    noise = smooth_noise(T.h.shape, rng, 600)
-    base = ((1 - rough) ** 2 * dry * (0.3 + plain) * (0.55 + 0.45 * acc) * np.exp(-T.h / 150)
-            * np.clip(1 + 0.2 * noise, 0.5, 1.5))
-    accept = lambda i, j: not site_check(T, *T.xy(i, j), "town")[1]
-    pts = []
-    # relax: spacing first, then height and edge limits
-    for lv, f in ((0, 1.0), (0, 0.8), (1, 0.8), (1, 0.65), (2, 0.5)):
-        if len(pts) >= n:
-            break
-        h_max, edge, shore = ((TOWN["h_max"], TOWN["edge"], TOWN["shore"]),
-                              (TOWN["h_max"] + 100, 0.8 * TOWN["edge"], TOWN["shore"]),
-                              (TOWN["h_max"] + 250, 0.6 * TOWN["edge"], 0.7 * TOWN["shore"]))[lv]
-        ok = (T.land & T.main & (T.slope < TOWN["flat_s"]) & (rough <= TOWN["rough"]) & (dry >= TOWN["dry"])
-              & (ms < TOWN["slope"]) & (T.d_water >= shore) & (T.h < h_max) & (T.d_edge >= edge))
-        score = np.where(ok, base, -np.inf)
-        for p in avoid:
-            block(score, *p, 1200.0 + 250 * 2.2)     # room for the 'far' gap of a big town
-        for p in pts:
-            sl, d2 = window(score.shape, *p, int(math.ceil(2 * TOWN["repel"] / DX)))
-            score[sl] *= 1.0 - 0.6 * np.exp(-d2 / TOWN["repel"] ** 2)
-            block(score, *p, TOWN["spacing"] * f)
-        new, fails = pick(score, n - len(pts), TOWN["spacing"] * f, accept, TOWN["repel"])
-        pts += new
-        if (lv, f) != (0, 1.0) and new:
-            log(f"  towns: {len(new)} placed with spacing {TOWN['spacing'] * f:.0f} m, height < {h_max:.0f} m")
-    if len(pts) < n:
-        log(f"  towns: only {len(pts)}/{n} placed - not enough flat, dry, connected land "
-            f"(footprint {TOWN['r_fp']:.0f} m, <= {TOWN['rough'] * 100:.0f}% rough) even at 1 km spacing")
-    # size: rank by the flat land around the town and water access, mapped
-    # onto the game's spread (a couple of ~3 cities, many ~0.6-1.3 towns)
+def make_towns(T, chosen, rng, names=None):
+    """Sizes by site type and room to grow; names (largest get MAJOR names;
+    names = the pool of an earlier call, to add more towns)."""
     cap = T.disk("flat4", 1500)
-    raw = np.array([cap[p] * (0.75 + 0.25 * acc[p]) + 0.1 * plain[p] for p in pts])
-    rank = np.empty(len(pts))
-    rank[np.argsort(-raw)] = np.arange(len(pts)) / max(1, len(pts) - 1)
+    raw = np.array([cap[s["ij"]] for s in chosen])
+    rank = np.empty(len(chosen))
+    rank[np.argsort(-raw)] = np.arange(len(chosen)) / max(1, len(chosen) - 1)
     towns = []
-    for (i, j), q in zip(pts, rank):
-        base_s = 0.65 + 2.45 * (1 - q) ** 2.6
-        sf = np.clip(base_s * np.exp(rng.normal(0, 0.12, 3)), 0.6, 3.2)
-        x, y = T.xy(i, j)
-        towns.append(dict(ij=(i, j), x=x, y=y, size=[round(float(v), 2) for v in sf],
-                          coastal=bool(T.d_sea[i, j] < 2000)))
-    pool = list(dict.fromkeys(NAMES))
-    rng.shuffle(pool)
-    major = list(MAJOR)
+    for s, q in zip(chosen, rank):
+        mean = s["size"] * (1.12 - 0.24 * q)
+        sf = np.clip(mean * np.exp(rng.normal(0, 0.1, 3)), 0.6, 3.2)
+        x, y = T.xy(*s["ij"])
+        towns.append(dict(ij=s["ij"], x=x, y=y, size=[round(float(v), 2) for v in sf], kind=s["kind"],
+                          note=s["note"], coastal=bool(T.d_sea[s["ij"]] < 2000), check=s.get("check", "")))
+    if names is None:
+        pool = list(dict.fromkeys(NAMES))
+        rng.shuffle(pool)
+        names = (pool, list(MAJOR))
+    pool, major = names
     for k, t in enumerate(sorted(towns, key=lambda t: -sum(t["size"]))):
         if sum(t["size"]) / 3 >= 1.8 and major:
             t["name"] = major.pop(0)
         else:
             t["name"] = pool.pop() if pool else major.pop(0) if major else f"Xincun {k}"
-    return towns
+    return towns, names
 
 
-def town_needs(towns, placed_tags, rng):
+def town_needs(towns, placed_tags, rng, economy, supply=None):
     """One commercial and one industrial cargo per town, from the chains on
-    the map (tier <= MAX_TIER); balanced, coastal towns lean to fish, inland
-    ones to vegetables, tier-1 goods a little less common."""
+    the map (tier <= MAX_TIER, known to the editor's economy); balanced,
+    coastal towns lean to fish, inland ones to vegetables; supply(town, tag)
+    = route length (m) to the nearest producer: needs within ~5 km by road
+    are preferred, 10 km+ ones are rare."""
     count = {}
+    hidden = ECONOMY_HIDDEN[economy]
     for t in towns:
         t["needs"] = {}
         for cat in ("com", "ind"):
             opts = sorted(c for c, (k, tier, src) in TOWN_CARGOS.items()
-                          if k == cat and tier <= MAX_TIER and src in placed_tags)
+                          if k == cat and tier <= MAX_TIER and src in placed_tags and c not in hidden)
             if not opts:
                 continue
             w = []
@@ -534,6 +1572,9 @@ def town_needs(towns, placed_tags, rng):
                     p *= 1.6 if t["coastal"] else 0.6
                 elif c == "vegetables":
                     p *= 0.7 if t["coastal"] else 1.4
+                if supply is not None:
+                    L = supply(t, TOWN_CARGOS[c][2])
+                    p *= 0.08 + float(np.exp(-(max(0.0, L - 4500.0) / 3500.0) ** 2)) if np.isfinite(L) else 0.02
                 w.append(p / (1 + count.get(c, 0)) ** 2)
             w = np.array(w) / sum(w)
             c = opts[int(rng.choice(len(opts), p=w))]
@@ -544,8 +1585,8 @@ def town_needs(towns, placed_tags, rng):
 
 # --------------------------------------------------------------------------
 # industry rules: terrain score (> 0 where the site is allowed) at relax
-# level lv (0 = ideal, 3 = loosest). Town, input and noise weights are
-# applied on top in place_industries; the 4 m CHECK always applies.
+# level lv (0 = ideal, 3 = loosest). Province, town, input and noise weights
+# are applied on top in place_industries; the 4 m CHECK always applies.
 
 def rule_paddy(T, spec, lv):
     """Paddies: flat lowland and valley floors, best by a river."""
@@ -604,30 +1645,31 @@ def rule_plantation(T, spec, lv):
 def rule_hill_pad(T, spec, lv):
     """Mines, quarries, oil wells: a flat pad at the foot of real hills
     (>= 100 m relief within 500 m), not on the peaks, reachable from a
-    valley; `inland` prefers the interior (coal, iron)."""
+    valley; `inland` prefers the interior and the range (coal, iron)."""
     rel, pmax, top, d_flat = ((100, 0.08, 0.5, 1200), (60, 0.09, 0.7, 2500), (30, 0.095, 0.85, 5000),
                               (0, 0.095, 1.0, 1e9))[lv]
     pad = T.dry_slope(150)
-    h_top = min(350.0 if lv == 0 else 1e9, top * float(T.h.max()))
+    h_top = min(450.0 if lv == 0 else 1e9, top * float(T.h.max()))
     ok = (T.land & (T.slope < 0.1) & (pad <= pmax) & (T.relief >= rel) & (T.h >= 10) & (T.h <= h_top)
           & (T.d_bigflat <= d_flat) & (T.disk("land", 150) >= 0.92))
     inland = spec.get("inland", 0.0)
     s = (np.clip(T.relief / 300, 0.05, 1) * (1.2 - pad / 0.1) * np.exp(-T.d_bigflat / 1500)
-         * ((1 - inland) + inland * np.clip(T.d_sea / 8000, 0.1, 1)))
+         * ((1 - inland) + inland * np.clip(T.d_sea / 8000, 0.1, 1) * np.where(T.zone == RANGE, 1.5, 1.0)))
     return np.where(ok, s, -np.inf)
 
 
 def rule_coastal_plant(T, spec, lv):
-    """Refinery: flat, low land with ship access - the open coast, the
-    natural deep harbour or a river mouth; then anywhere near water."""
-    access = np.minimum(np.minimum(T.d_sea, T.d_harbour), T.d_mouth)
-    fmin, h_max, d_max, rel = ((0.85, 15, 1000, 80), (0.8, 30, 1500, 150), (0.75, 60, 2500, 1e9),
-                               (0.7, 100, 4000, 1e9))[lv]
+    """Refinery: flat, low coastal plain with ship access - the coast of a
+    sheltered bay or the open coast, the natural harbour or a river mouth.
+    Never inland behind hills: within 1 km of the sea up to level 2."""
+    fmin, h_max, d_max, rel = ((0.85, 15, 800, 80), (0.8, 30, 1000, 150), (0.75, 60, 1000, 1e9),
+                               (0.7, 100, 2500, 1e9))[lv]
     f = T.disk("flat3" if lv == 0 else "flat4", 300)
-    d_acc = T.d_sea if lv == 0 else access if lv < 3 else np.minimum(access, T.d_water)
+    d_acc = np.minimum(T.d_sea, T.d_harbour) if lv < 3 else np.minimum(T.d_sea, T.d_mouth)
     ok = (T.land & (T.slope < 0.04) & (f >= fmin) & (T.disk("land", 300) >= 0.87) & (T.h < h_max)
           & (d_acc <= d_max) & (T.relief < rel))
-    s = f * np.exp(-d_acc / 800) * np.exp(-T.h / 40)
+    shelter = 0.5 + 0.5 * np.clip(T.disk("land", 2000) / 0.6, 0, 1)
+    s = f * np.exp(-d_acc / 800) * np.exp(-T.h / 40) * shelter
     return np.where(ok, s, -np.inf)
 
 
@@ -637,7 +1679,7 @@ def rule_processing(T, spec, lv):
     fmin, h_max, rel = ((0.85, 120, 200), (0.8, 250, 350), (0.75, 1e9, 1e9), (0.7, 1e9, 1e9))[lv]
     f = T.disk("flat4", 250)
     ok = (T.land & (T.slope < 0.05) & (f >= fmin) & (T.disk("land", 250) >= 0.92) & (T.h < h_max)
-          & (T.relief < rel))
+          & (T.relief < rel) & (T.rise < 60))
     corridor = np.maximum(np.maximum(np.exp(-np.maximum(T.d_sea - 300, 0) / 2000),
                                      np.exp(-np.maximum(T.d_river - 150, 0) / 1000)), T.disk("flat4", 2000))
     wet = spec.get("wet", 0.0)
@@ -672,25 +1714,34 @@ def rule_shallows(T, spec, lv):
 
 
 def rule_plateau(T, spec, lv):
-    """Plateau top: flat footprint, well above the lowland, reachable."""
-    f = T.disk("flat4", 200)
-    ok = T.plateau & (f >= 0.85) & (T.disk("land", 200) >= 0.97)
-    s = f * gauss(T.rise, 150, 150) * (0.5 + T.disk("flat4", 600))
+    """Plateau or block top: a gentle pad (<= 9 % over 150 m), well above
+    the lowland, reachable."""
+    ms = T.dry_slope(150)
+    ok = T.plateau & (ms <= 0.09) & (T.disk("land", 150) >= 0.97)
+    s = (1.1 - ms / 0.1) * gauss(T.rise, 150, 150) * (0.5 + T.disk("flat4", 600))
     return np.where(ok, s, -np.inf)
 
 
 RULES = {k[5:]: v for k, v in globals().items() if k.startswith("rule_")}
 
 
-def town_factor(mode, ctx):
-    d = ctx["d_town"]
-    if mode == "near":
-        return 0.3 + gauss(d, 1500, 1500)
-    if mode == "far":
-        return np.clip((d - 800) / 3000, 0.15, 1)
-    if mode == "big":
-        return 0.2 + ctx["big_town"]
-    return 1.0
+def zone_weight(T, rule):
+    w = ZONE_W.get(rule)
+    if w is None:
+        return 1.0
+    out = np.zeros(T.h.shape)
+    for z, v in w.items():
+        out[T.zone == z] = v
+    return out
+
+
+def chain_w(L):
+    """Pull of an input at route cost L (m): flat to 3 km (distance makes
+    transport demand), half at ~5.5 km, small beyond 9 km and still falling."""
+    return 0.03 * np.exp(-np.maximum(L - 9000.0, 0) / 4000.0) + np.exp(-(np.maximum(L - 3000.0, 0) / 3000.0) ** 2)
+
+
+CHAIN_MAX = (9000.0, 9000.0, 12000.0, np.inf)  # route cost limit to the nearest input per relax level
 
 
 def reserve_plateaus(T, counts, rng):
@@ -708,6 +1759,9 @@ def reserve_plateaus(T, counts, rng):
         noise = np.clip(1 + 0.25 * smooth_noise(T.h.shape, rng, 800), 0.4, 1.6)
         score = rule_plateau(T, INDUSTRIES[tag], 0) * noise
         score[~T.main | (T.d_water < 60) | (T.d_edge < EDGE_GAP) | np.isin(T.plateau_id, list(used))] = -np.inf
+        if pts:                              # spread over the plateau groups
+            score = np.where(np.isfinite(score), score * (0.15 + 0.85 * (1 - np.exp(-dist_to(pts, T.h.shape) / 3000))),
+                             -np.inf)
         for p in pts:
             block(score, *p, IND_GAP)
         new, _ = pick(score, 1, 0.0, lambda i, j: not site_check(T, *T.xy(i, j), tag, "plateau")[1])
@@ -721,12 +1775,224 @@ def reserve_plateaus(T, counts, rng):
     return out
 
 
-def place_industries(T, towns, counts, rng, reserved=None):
-    """Returns (industries, unplaced) where unplaced = [(tag, n_missing, reason)];
-    reserved = pre-placed plateau sites."""
-    # placement order: each type once its inputs are placed; among those, the
-    # scarcest sites first (fewest ideal-terrain cells per industry wanted),
-    # so plentiful types do not take the few spots a refinery can use
+def town_gap(t, tag):
+    """Distance an industry keeps from a town (m): the town's built-up area
+    grows with its size; fields need room too."""
+    return (TOWN_GAP + 300 * max(0.0, sum(t["size"]) / 3 - 0.7)
+            + (200.0 if INDUSTRIES[tag]["rule"] in FIELD_RULES and not INDUSTRIES[tag]["water"] else 0.0))
+
+
+def seg_dist(p, a, b):
+    """Distance (cells) from p to the segment a-b."""
+    ax, ay, bx, by, px, py = a[0], a[1], b[0], b[1], p[0], p[1]
+    dx, dy = bx - ax, by - ay
+    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / max(1e-9, dx * dx + dy * dy)))
+    return math.hypot(px - ax - t * dx, py - ay - t * dy)
+
+
+class Placer:
+    """Industry placement against the towns: route fields, gaps, corridors."""
+
+    def __init__(self, T, R, towns, rng, counts=None):
+        self.T, self.R, self.rng, self.counts = T, R, rng, counts or {}
+        self._links, self._rules, self._town_fields = {}, {}, {}
+        self.placed = {k: [] for k in INDUSTRIES}     # tag -> [(i, j, level, site)]
+        self.corr = []                                 # (industry cell, town cell)
+        self.unplaced = []
+        self.set_towns(towns)
+
+    def set_towns(self, towns):
+        T, R = self.T, self.R
+        self.towns = towns
+        nc = T.nc
+        key = tuple(sorted(t["ij"] for t in towns))
+        if key not in self._town_fields:
+            self._town_fields[key] = R.run(R.init_at([t["ij"] for t in towns]), mode="road")
+        cost, L, _, src = self._town_fields[key]
+        src = src.reshape(nc, nc)
+        si, sj = np.divmod(np.maximum(src, 0), nc)
+        ii, jj = np.indices((nc, nc))
+        self.town_len = L
+        self.town_src = np.where(src >= 0, src, -1)
+        straight = np.hypot(ii - si, jj - sj) * DX
+        self.approach = np.isfinite(L) & (L <= APPROACH[0] * straight + APPROACH[1])
+        big = np.zeros(T.h.shape)
+        for t in towns:
+            sl, d2 = window(T.h.shape, *t["ij"], int(3600 / DX))
+            big[sl] = np.maximum(big[sl], sum(t["size"]) / 9 * gauss(np.sqrt(d2), 1200, 1000))
+        self.big = big
+
+    def town_factor(self, mode):
+        L = np.where(np.isfinite(self.town_len), self.town_len, 1e9)
+        if mode == "near":
+            return 0.3 + gauss(L, 1800, 1500)
+        if mode == "far":
+            return np.clip((L - 1000) / 3000, 0.15, 1)
+        if mode == "big":
+            return 0.2 + self.big
+        return 1.0
+
+    def gap(self, tag):
+        return FIELD_GAP if INDUSTRIES[tag]["rule"] in FIELD_RULES else IND_GAP
+
+    def excluded(self, score, tag, own_spacing, lv=0, site=""):
+        """Hard limits: mainland, shore and edge gaps, towns, other industries."""
+        T, spec = self.T, INDUSTRIES[tag]
+        if site == "island":
+            score[~T.islands | (T.d_water < 60) | (T.d_edge < EDGE_GAP)] = -np.inf
+        elif not spec["water"]:
+            score[~T.main | (T.d_water < 60) | (T.d_edge < EDGE_GAP)] = -np.inf
+        score[T.d_edge < 400] = -np.inf
+        gap_t = FAR_GAP if spec["town"] == "far" and lv < 2 else 0.0
+        for t in self.towns:                 # bigger towns grow further
+            block(score, *t["ij"], max(gap_t, town_gap(t, tag)))
+        for k, pts in self.placed.items():
+            for p in pts:
+                g = min(self.gap(tag), self.gap(k))          # FIELD_GAP between two field industries
+                block(score, *p[:2], max(own_spacing, g) if k == tag else g)
+        return score
+
+    def corridor_ok(self, c, tag):
+        """Its road to the town is clear of other industries, and it does
+        not sit on another industry's road."""
+        if INDUSTRIES[tag]["water"]:
+            return True
+        T = self.T
+        s = int(self.town_src[c])
+        if s < 0:
+            return False
+        tc = divmod(s, T.nc)
+        lim = CORRIDOR / DX
+        for k, pts in self.placed.items():
+            if INDUSTRIES[k]["water"]:
+                continue
+            for p in pts:
+                if seg_dist(p[:2], c, tc) < lim:
+                    return False
+        for a, b in self.corr:
+            if seg_dist(c, a, b) < lim and cdist(c, a) > 0:
+                return False
+        return True
+
+    def accept(self, tag, site=""):
+        T = self.T
+
+        def f(i, j):
+            if site_check(T, *T.xy(i, j), tag, site)[1]:
+                return False
+            if INDUSTRIES[tag]["water"] or site == "island":
+                return True
+            return bool(self.approach[i, j]) and self.corridor_ok((i, j), tag)
+        return f
+
+    def add(self, tag, pts, lv, site=""):
+        for i, j in pts:
+            self.placed[tag].append((i, j, lv, site))
+            if not INDUSTRIES[tag]["water"] and site != "island" and self.town_src[i, j] >= 0:
+                self.corr.append(((i, j), divmod(int(self.town_src[i, j]), self.T.nc)))
+
+    def members(self, group):
+        land = [p[:2] for t in group for p in self.placed[t] if not INDUSTRIES[t]["water"]]
+        water = [p[:2] for t in group for p in self.placed[t] if INDUSTRIES[t]["water"]]
+        return land, water
+
+    def link_weight(self, group, lv):
+        """Route pull towards a group of inputs; sites where the route is
+        > CHAIN_FLAG x straight (across the range or a bay) are damped
+        (excluded at level 0-1 when the group is reachable at all)."""
+        T = self.T
+        land, water = self.members(group)
+        if not land and not water:
+            return 1.0
+        key = (tuple(sorted(land)), tuple(sorted(water)))
+        if key not in self._links:
+            cost, L, member = self.R.chain_field(land, water)
+            mi, mj = np.divmod(np.maximum(member, 0), T.nc)
+            ii, jj = np.indices(T.h.shape)
+            straight = np.maximum(np.hypot(ii - mi, jj - mj) * DX, 1.0)
+            far = (member < 0) | (L > CHAIN_FLAG * straight)
+            fin = np.isfinite(cost)
+            self._links[key] = (np.where(fin, chain_w(np.where(fin, cost, 0.0)), -1.0).astype(np.float32), far, cost)
+        w0, far, cost = self._links[key]
+        w = np.where(w0 >= 0, w0, 0.0 if lv < 3 else 0.01)
+        if lv < 3:
+            w = np.where(cost > CHAIN_MAX[lv], 0.0, w)
+        return w * np.where(far, (0.0, 0.0, 0.3, 1.0)[lv], 1.0)
+
+    def place(self, tag, n, lv_from=0, near=None, quiet=False, site="", lv_to=LEVELS - 1):
+        """Place n of tag (greedy per relax level). near = weight array
+        (> 0 where allowed) for targeted placement (regions, dead zones)."""
+        T, spec = self.T, INDUSTRIES[tag]
+        linked = [t for g in spec["needs"] for t in g] + list(spec["near"])
+        base = self.town_factor(spec["town"]) * np.clip(1 + 0.25 * smooth_noise(T.h.shape, self.rng, 800), 0.4, 1.6)
+        others = [p[:2] for k, v in self.placed.items() if k not in linked for p in v]
+        if others:                           # spread over the map, away from unrelated industries
+            base = base * (1 - 0.5 * np.exp(-dist_to(others, T.h.shape) / 2500))
+        if near is not None:
+            base = base * near
+        co = []                              # the other inputs of the processors this one feeds
+        for k, sp in INDUSTRIES.items():
+            if self.counts.get(k, 0) > 0 and any(tag in g for g in sp["needs"]):
+                co += [g for g in sp["needs"] if tag not in g and g not in co]
+        zw = zone_weight(T, spec["rule"]) if site != "island" else 1.0
+        diag, got = [], 0
+        acc = self.accept(tag, site)
+        for lv in range(lv_from, lv_to + 1):
+            if got >= n:
+                break
+            if lv < 3:
+                weight = base * zw
+            elif spec["rule"] in ("processing", "coastal_plant"):   # never on mesa tops or in the range
+                weight = base * np.where((T.zone == MESA) | (T.zone == RANGE), 0.0, np.maximum(zw, 0.05))
+            else:
+                weight = base * np.maximum(zw, 0.05)
+            for g in list(spec["needs"]) + [(t,) for t in spec["near"]]:
+                weight = weight * self.link_weight(g, lv)
+            for g in co:
+                if any(self.placed[t] for t in g):
+                    weight = weight * (0.25 + 0.75 * self.link_weight(g, 3))
+            f = (1.0, 0.8, 0.65, 0.5)[lv]
+            if (tag, lv) not in self._rules:
+                self._rules[(tag, lv)] = RULES[spec["rule"]](T, spec, lv)
+            terrain = self._rules[(tag, lv)]
+            score = np.full(terrain.shape, -np.inf)
+            m = np.isfinite(terrain) & (weight > 0)
+            score[m] = terrain[m] * weight[m]
+            score = self.excluded(score, tag, spec["spacing"] * f, lv, site)
+            new, fails = pick(score, n - got, spec["spacing"] * f, acc, tries=250)
+            self.add(tag, new, lv, site)
+            got += len(new)
+            diag.append((lv, np.isfinite(terrain).sum() * DX * DX / 1e4, np.isfinite(score).sum() * DX * DX / 1e4,
+                         fails))
+            if new and lv and not quiet:
+                log(f"  {tag}: {len(new)} placed at relax level {lv}")
+        if got < n and not quiet:
+            lv, a_t, a_s, fails = diag[-1]
+            why = (f"no site even at relax level {LEVELS - 1}: {a_t:.0f} ha fit the '{spec['rule']}' terrain rule, "
+                   f"{a_s:.0f} ha left after the gaps to towns and industries"
+                   + (", edge and harbour" if spec["water"] else ", mainland and edge")
+                   + f", {fails} candidate cells failed the 4 m, road-approach or corridor check")
+            self.unplaced.append((tag, n - got, why))
+            log(f"  {tag}: {n - got}/{n} not placed yet: {why}")
+        return got
+
+
+def place_industries(T, R, towns, counts, rng, reserved=None):
+    """Returns (placer, industries)."""
+    P = Placer(T, R, towns, rng, counts)
+    for tag, pts in (reserved or {}).items():
+        for i, j, lv, site in pts:           # plateau tops need a road down
+            if P.approach[i, j]:
+                P.add(tag, [(i, j)], lv, site)
+            else:
+                log(f"  {tag}: plateau site dropped - no road (grade <= 10 %) to a town")
+    if counts["fishing_grounds"] > 0:        # fishing grounds among / off each karst archipelago
+        counts["fishing_grounds"] = max(counts["fishing_grounds"], len(T.archipelagos) + 1)
+        for arch in T.archipelagos:
+            d = edt(arch["mask"])
+            if P.place("fishing_grounds", 1, near=np.where(d <= 2500, np.exp(-(d / 1500) ** 2), 0.0), quiet=True):
+                log(f"  karst islands ({arch['n']}): fishing grounds at {T.xy(*P.placed['fishing_grounds'][-1][:2])}")
+
     def scarcity(k):
         if counts[k] <= 0:
             return 0.0
@@ -744,78 +2010,149 @@ def place_industries(T, towns, counts, rng, reserved=None):
         k = min(ready, key=lambda k: area[k])
         order.append(k)
         done.add(k)
-    placed = {k: [] for k in INDUSTRIES}     # tag -> [(i, j, level, site)]
-    big = np.zeros(T.h.shape)
-    ii, jj = np.ogrid[:T.nc, :T.nc]
-    for t in towns:
-        d = np.hypot(ii - t["ij"][0], jj - t["ij"][1]) * DX
-        big = np.maximum(big, sum(t["size"]) / 9 * gauss(d, 1200, 1000))
-    ctx = {"d_town": dist_to([t["ij"] for t in towns], T.h.shape), "big_town": big}
-    unplaced = []
-
-    def excluded(score, tag, own_spacing, lv=0):
-        """Hard limits: mainland, shore and edge gaps, towns, other industries."""
-        spec = INDUSTRIES[tag]
-        if not spec["water"]:
-            score[~T.main | (T.d_water < 60) | (T.d_edge < EDGE_GAP)] = -np.inf
-        score[T.d_edge < 400] = -np.inf
-        gap_t = 1200.0 if spec["town"] == "far" and lv < 2 else 0.0
-        for t in towns:                      # bigger towns grow further
-            block(score, *t["ij"], max(gap_t, IND_GAP + 250 * max(0.0, sum(t["size"]) / 3 - 1)))
-        for k, pts in placed.items():
-            for p in pts:
-                block(score, *p[:2], own_spacing if k == tag else IND_GAP)
-        return score
-
-    for tag, pts in (reserved or {}).items():
-        placed[tag] += pts
-
     for tag in order:
         spec, n = INDUSTRIES[tag], counts[tag]
-        if n <= 0 or len(placed[tag]) >= n:
+        if n <= 0 or len(P.placed[tag]) >= n:
             continue
-        missing = [g for g in spec["needs"] if not any(placed[t] for t in g)]
+        missing = [g for g in spec["needs"] if not any(P.placed[t] for t in g)]
         if missing:
             why = " and ".join("/".join(g) for g in missing)
-            unplaced.append((tag, n, f"needs {why}, which is not on the map"))
+            P.unplaced.append((tag, n, f"needs {why}, which is not on the map"))
             log(f"  NOT PLACED {tag} x{n}: needs {why}, which is not on the map")
             continue
-        linked = [t for g in spec["needs"] for t in g] + list(spec["near"])
-        weight = town_factor(spec["town"], ctx) * np.clip(1 + 0.25 * smooth_noise(T.h.shape, rng, 800), 0.4, 1.6)
-        for g in list(spec["needs"]) + [(t,) for t in spec["near"]]:
-            pts = [p[:2] for t in g for p in placed[t]]
-            if pts:
-                weight = weight * (0.15 + np.exp(-dist_to(pts, T.h.shape) / 3000))
-        others = [p[:2] for k, v in placed.items() if k not in linked for p in v]
-        if others:                           # spread over the map, away from unrelated industries
-            weight = weight * (1 - 0.5 * np.exp(-dist_to(others, T.h.shape) / 2500))
-        acc = lambda i, j: not site_check(T, *T.xy(i, j), tag)[1]
-        diag = []
-        for lv in range(LEVELS):
-            if len(placed[tag]) >= n:
-                break
-            f = (1.0, 0.8, 0.65, 0.5)[lv]
-            terrain = RULES[spec["rule"]](T, spec, lv)
-            score = excluded(terrain * weight, tag, spec["spacing"] * f, lv)
-            new, fails = pick(score, n - len(placed[tag]), spec["spacing"] * f, acc)
-            placed[tag] += [(i, j, lv, "") for i, j in new]
-            diag.append((lv, np.isfinite(terrain).sum() * DX * DX / 1e4,
-                         np.isfinite(score).sum() * DX * DX / 1e4, fails))
-            if new and lv:
-                log(f"  {tag}: {len(new)} placed at relax level {lv}")
-        got = len(placed[tag])
-        if got < n:
-            lv, a_t, a_s, fails = diag[-1]
-            why = (f"no site even at relax level {LEVELS - 1}: {a_t:.0f} ha fit the '{spec['rule']}' terrain rule, "
-                   f"{a_s:.0f} ha left after the gaps to towns ({IND_GAP:.0f} m+) and industries"
-                   + (", edge and harbour" if spec["water"] else ", mainland and edge")
-                   + f", {fails} candidate cells failed the 4 m check")
-            unplaced.append((tag, n - got, why))
-            log(f"  NOT PLACED {tag} {got}/{n}: {why}")
+        P.place(tag, n - len(P.placed[tag]))
+    return P
+
+
+def far_inputs(P, tag, ij):
+    """Largest chain-route cost (m) from the site to its nearest input of each group."""
+    worst = 0.0
+    for g in INDUSTRIES[tag]["needs"]:
+        land, water = P.members(g)
+        if land or water:
+            worst = max(worst, float(P.R.chain_field(land, water)[0][ij]))
+    return worst
+
+
+def make_room(T, picker, P, towns, counts):
+    """Industries that found no land (gaps to the towns): drop a gap-fill
+    town near the best land for them, if the street MST still passes
+    without it, and place them. Processors left with an input more than
+    CHAIN_MAX[1] away (route cost) are re-placed now that every industry is
+    on the map, when that brings them >= 500 m nearer; a small town is
+    dropped for that only when the input is >= 10 km away and the move
+    saves >= 3 km."""
+    def undo(tag, n0):
+        while len(P.placed[tag]) > n0:
+            c = P.placed[tag].pop()[:2]
+            P.corr = [x for x in P.corr if x[0] != c]
+
+    def drop_and_place(tag, need, good):
+        nonlocal towns
+        spec = INDUSTRIES[tag]
+        land = np.isfinite(RULES[spec["rule"]](T, spec, 3)) & (np.asarray(zone_weight(T, spec["rule"])) > 0)
+        fills = [s for s in picker.chosen if s.get("gapfill")]
+        fills.sort(key=lambda s: -float(land[window(T.h.shape, *s["ij"], int(1300 / DX))[0]].mean()))
+        for s in fills[:2]:
+            rest = [c for c in picker.chosen if c is not s]
+            if picker.evaluate(rest)[0][0]:
+                continue
+            towns_wo = [t for t in towns if t["ij"] != s["ij"]]
+            P.set_towns(towns_wo)
+            n0 = len(P.placed[tag])
+            if P.place(tag, need, quiet=True) >= need and good():
+                gone = next(t for t in towns if t["ij"] == s["ij"])
+                picker.chosen, towns = rest, towns_wo
+                return gone
+            undo(tag, n0)
+            P.set_towns(towns)
+        return None
+
+    for tag in INDUSTRIES:
+        if counts[tag] <= 0 or any(not any(P.placed[t] for t in g) for g in INDUSTRIES[tag]["needs"]):
+            continue
+        need = counts[tag] - len(P.placed[tag])
+        if need > 0:
+            if P.place(tag, need, quiet=True) < need:
+                gone = drop_and_place(tag, need, lambda: True)
+                if gone:
+                    log(f"  {tag}: small town {gone['name']} dropped to make room")
+            continue
+        for k, (i, j, lv, site) in enumerate(list(P.placed[tag])):
+            if not INDUSTRIES[tag]["needs"] or far_inputs(P, tag, (i, j)) <= CHAIN_MAX[1]:
+                continue
+            before = far_inputs(P, tag, (i, j))
+            old = P.placed[tag].pop(k)
+            corr = [c for c in P.corr if c[0] == (i, j)]
+            P.corr = [c for c in P.corr if c[0] != (i, j)]
+            n0 = len(P.placed[tag])
+            after = lambda: far_inputs(P, tag, P.placed[tag][-1][:2])
+            how = ""
+            if P.place(tag, 1, quiet=True) and after() < before - 500:
+                how = "moved"
+            else:
+                undo(tag, n0)
+                if before >= 10000:
+                    gone = drop_and_place(tag, 1, lambda: after() < before - 3000)
+                    how = f"moved, small town {gone['name']} dropped" if gone else ""
+            if how:
+                log(f"  {tag}: {how} - nearer its inputs (route cost {before / 1000:.1f} -> {after() / 1000:.1f} km)")
+            else:
+                P.placed[tag].insert(k, old)
+                P.corr += corr
+            break
+    pull_inputs(T, P)
+    P.unplaced = [(t, n, why) for t, n, why in P.unplaced if len(P.placed[t]) < counts[t]]
+    return towns
+
+
+def pull_inputs(T, P):
+    """A processor whose nearest input of a group is itself a processor
+    more than CHAIN_MAX[1] away (route cost): move that input processor
+    towards it, if the link gets >= 2 km shorter and the moved one's own
+    inputs stay within CHAIN_MAX[1] (or no farther than before)."""
+    for tag in INDUSTRIES:
+        for i, j, _, _ in list(P.placed[tag]):
+            for g in INDUSTRIES[tag]["needs"]:
+                land, water = P.members(g)
+                if not land:
+                    continue
+                cost, _, member = P.R.chain_field(land, water)
+                if cost[i, j] <= CHAIN_MAX[1] or member[i, j] < 0:
+                    continue
+                m = divmod(int(member[i, j]), T.nc)
+                mtag = next((t for t in g for p in P.placed[t] if p[:2] == m), None)
+                if mtag is None or not INDUSTRIES[mtag]["needs"]:
+                    continue                  # raw inputs stay where the resource is
+                k = next(n for n, p in enumerate(P.placed[mtag]) if p[:2] == m)
+                link0, own0 = float(cost[i, j]), far_inputs(P, mtag, m)
+                old = P.placed[mtag].pop(k)
+                corr = [c for c in P.corr if c[0] == m]
+                P.corr = [c for c in P.corr if c[0] != m]
+                d = dist_to([(i, j)], T.h.shape)
+                ok = False
+                if P.place(mtag, 1, near=np.exp(-(d / 4000.0) ** 2), quiet=True):
+                    new = P.placed[mtag][-1][:2]
+                    land2, water2 = P.members(g)
+                    link1 = float(P.R.chain_field(land2, water2)[0][i, j])
+                    own1 = far_inputs(P, mtag, new)
+                    ok = link1 <= link0 - 2000 and own1 <= max(CHAIN_MAX[1], own0)
+                    if ok:
+                        log(f"  {mtag}: moved towards the {tag} it supplies (route cost {link0 / 1000:.1f} -> "
+                            f"{link1 / 1000:.1f} km; its own inputs {own1 / 1000:.1f} km)")
+                    else:
+                        P.placed[mtag].pop()
+                        P.corr = [c for c in P.corr if c[0] != new]
+                if not ok:
+                    P.placed[mtag].insert(k, old)
+                    P.corr += corr
+
+
+def industry_list(T, P, rng):
     out = []
     for tag in INDUSTRIES:
         spec = INDUSTRIES[tag]
-        for i, j, lv, site in placed[tag]:
+        for i, j, lv, site in P.placed[tag]:
             if spec["water"]:
                 a = float(rng.uniform(-math.pi / 2, math.pi / 2))
             elif spec["rule"] == "coastal_plant":
@@ -824,7 +2161,213 @@ def place_industries(T, towns, counts, rng, reserved=None):
                 a = contour_angle(T.gx[i, j], T.gy[i, j], rng)
             x, y = T.xy(i, j)
             out.append(dict(tag=tag, ij=(i, j), x=x, y=y, angle=a, level=lv, site=site))
-    return out, unplaced
+    return out
+
+
+def contour_angle(gx, gy, rng, eps=0.004):
+    """Angle in (-pi/2, pi/2] of the contour through a point (long side
+    along the contour), random where the ground is level."""
+    if math.hypot(gx, gy) < eps:
+        return float(rng.uniform(-math.pi / 2, math.pi / 2))
+    a = math.atan2(gy, gx) + math.pi / 2
+    return (a + math.pi / 2) % math.pi - math.pi / 2
+
+
+# --------------------------------------------------------------------------
+# coverage: is there a reason to go to every part of the map?
+
+def coverage(T, towns, industries):
+    """Share of mainland land within COVER_R of a town or land industry,
+    the largest gap (m) and its cell, per-province shares, and the
+    distance field."""
+    pts = [t["ij"] for t in towns] + [it["ij"] for it in industries if not INDUSTRIES[it["tag"]]["water"]]
+    d = dist_to(pts, T.h.shape)
+    land = T.main
+    share = float((d[land] <= COVER_R).mean())
+    k = int(np.argmax(np.where(land, d, -1)))
+    per = {ZONE_NAMES[z]: float((d[land & (T.zone == z)] <= COVER_R).mean())
+           for z in ZONE_NAMES if (land & (T.zone == z)).sum() > 200}
+    return dict(share=share, gap=float(d.flat[k]), gap_ij=divmod(k, T.nc), per=per, d=d)
+
+
+def fmt_cov(c):
+    per = ", ".join(f"{k} {v * 100:.0f}%" for k, v in c["per"].items())
+    return (f"{c['share'] * 100:.1f}% of mainland land within {COVER_R / 1000:.1f} km of a town or industry, "
+            f"largest gap {c['gap'] / 1000:.1f} km; by province: {per}")
+
+
+def resource_cells(industries):
+    return [it["ij"] for it in industries if INDUSTRIES[it["tag"]]["rule"] in HILL_RULES or it["site"] == "plateau"]
+
+
+def region_cover(T, towns, industries):
+    """Per hill/range/mesa region: resource industries in it (or within
+    400 m of it), the number it should have (1 + 1 per 15 km^2, max 4) and
+    its share of ground within COVER_R of a town or land industry."""
+    d = coverage(T, towns, industries)["d"]
+    res = resource_cells(industries)
+    out = []
+    for r in T.regions:
+        if "near" not in r:
+            r["near"] = edt(r["mask"]) <= 400
+        n = sum(bool(r["near"][c]) for c in res)
+        out.append(dict(r=r, n=n, need=min(4, 1 + int(r["area"] / 15)), share=float((d[r["mask"]] <= COVER_R).mean())))
+    return out
+
+
+def fmt_regions(rc):
+    return "; ".join(f"{ZONE_NAMES[x['r']['zone']]} {x['r']['area']:.0f} km^2: {x['n']} resource"
+                     f"{'s' if x['n'] != 1 else ''}, {x['share'] * 100:.0f}% served" for x in rc)
+
+
+def fill_coverage(T, P, towns):
+    """Reasons to go everywhere: (1) a quarry on an island of each karst
+    archipelago if one is big and flat enough; (2) resource industries in
+    every hill, range and mesa region (1 + 1 per 15 km^2, and until 80 % of
+    it is served), on its best flat pockets; (3) resource industries in the
+    remaining dead zones (land > GAP_GOAL from any town or industry), each
+    chosen to suit the province and with a consumer on the map."""
+    added = []
+    consumers = {t for k, v in P.placed.items() if v for g in INDUSTRIES[k]["needs"] for t in g}
+    town_goods = {"farm", "livestock_farm"}
+    usable = lambda ts: sorted((t for t in ts if t in consumers or t in town_goods), key=lambda t: len(P.placed[t]))
+    inds = lambda: industry_list(T, P, np.random.default_rng(0))
+    for arch in T.archipelagos:
+        if P.place("quarry", 1, near=arch["mask"].astype(float), quiet=True, site="island"):
+            c = P.placed["quarry"][-1][:2]
+            added.append(("quarry", c, "karst islands"))
+            log(f"  karst islands ({arch['n']}): +quarry on an island at {T.xy(*c)}")
+    # hill, range and mesa regions
+    for _ in range(3 * MAX_FILL):
+        if len(added) >= MAX_FILL + len(T.archipelagos):
+            break
+        rc = [x for x in region_cover(T, towns, inds()) if (x["n"] < x["need"] or x["share"] < 0.8)
+              and not x["r"].get("done")]
+        if not rc:
+            break
+        x = rc[0]
+        r = x["r"]
+        d = coverage(T, towns, inds())["d"]
+        g = np.unravel_index(int(np.argmax(np.where(r["mask"], d, -1))), d.shape)
+        dg = dist_to([g], T.h.shape)
+        near = np.where(edt(r["mask"]) <= 300, np.exp(-(dg / 2500) ** 2), 0.0)
+        ok = False
+        for t in usable(FILL.get(r["zone"], FILL[HILLS])):
+            if INDUSTRIES[t]["rule"] not in HILL_RULES:
+                continue
+            if P.place(t, 1, near=near, quiet=True):
+                c = P.placed[t][-1][:2]
+                added.append((t, c, ZONE_NAMES[r["zone"]]))
+                log(f"  {ZONE_NAMES[r['zone']]} region {r['area']:.0f} km^2 ({x['n']}/{x['need']} resources, "
+                    f"{x['share'] * 100:.0f}% served): +{t} at {T.xy(*c)}")
+                ok = True
+                break
+        r["added"] = r.get("added", 0) + ok
+        if not ok or r["added"] >= 4:
+            r["done"] = True
+    # remaining dead zones
+    tried = np.zeros(T.h.shape, bool)
+    for _ in range(2 * MAX_FILL):
+        if len(added) >= MAX_FILL + len(T.archipelagos):
+            break
+        d = np.where(T.main & ~tried, coverage(T, towns, inds())["d"], -1)
+        k = int(np.argmax(d))
+        if d.flat[k] <= GAP_GOAL:
+            break
+        g = divmod(k, T.nc)
+        sl, d2 = window(T.h.shape, *g, int(1500 / DX))
+        zs = T.zone[sl][(d2 <= 1500 ** 2) & T.main[sl]]
+        zs = zs[zs != WATER]
+        z = int(np.bincount(zs).argmax()) if zs.size else PLAIN
+        dg = dist_to([g], T.h.shape)
+        near = np.where(dg <= 3000, np.exp(-(dg / 1800) ** 2), 0.0)
+        ok = False
+        for t in usable(FILL.get(z, FILL[PLAIN])):
+            if P.place(t, 1, near=near, quiet=True):
+                c = P.placed[t][-1][:2]
+                added.append((t, c, ZONE_NAMES.get(z, "?")))
+                log(f"  dead zone {d.flat[k] / 1000:.1f} km from anything ({ZONE_NAMES.get(z, '?')}): "
+                    f"+{t} at {T.xy(*c)}")
+                ok = True
+                break
+        if not ok:
+            sl, d2 = window(T.h.shape, *g, int(2000 / DX))
+            tried[sl] |= d2 <= 2000 ** 2
+    return added
+
+
+# --------------------------------------------------------------------------
+# chain links: route distance input -> processor and producer -> town
+
+def chain_links(T, R, towns, industries):
+    """For every processor and input group: the nearest input by chain route
+    (length, straight, ratio); for every town need: the nearest producer."""
+    by = {}
+    for it in industries:
+        by.setdefault(it["tag"], []).append(it)
+    links = []
+
+    def nearest(group, c):
+        land = [it["ij"] for t in group for it in by.get(t, []) if not INDUSTRIES[t]["water"]]
+        water = [it["ij"] for t in group for it in by.get(t, []) if INDUSTRIES[t]["water"]]
+        if not land and not water:
+            return None
+        cost, L, member = R.chain_field(land, water)
+        m = int(member[c])
+        if m < 0:
+            return dict(src=None, L=float("inf"), D=float("nan"), ratio=float("inf"))
+        s = divmod(m, T.nc)
+        tag = next(it["tag"] for t in group for it in by.get(t, []) if it["ij"] == s)
+        D = cdist(s, c)
+        return dict(src=s, tag=tag, L=float(L[c]), D=D, ratio=float(L[c]) / max(D, 1.0))
+
+    for it in industries:
+        for g in INDUSTRIES[it["tag"]]["needs"]:
+            r = nearest(g, it["ij"])
+            if r:
+                links.append(dict(kind="input", dst=it["tag"], dst_ij=it["ij"], grp="/".join(g), **r))
+    for t in towns:
+        for c in t.get("needs", {}).values():
+            r = nearest((TOWN_CARGOS[c][2],), t["ij"])
+            if r:
+                links.append(dict(kind="supply", dst=t["name"], dst_ij=t["ij"], grp=c, **r))
+    return links
+
+
+def log_links(links):
+    log("\nchain links (route over the terrain: road grade <= 10 %, short bridges, range and hills dearer, "
+        f"ship + landing for water inputs; ratio > {CHAIN_FLAG} flagged)")
+    for ln in links:
+        flag = "  <-- RATIO" if ln["ratio"] > CHAIN_FLAG else ""
+        if ln["src"] is None:
+            log(f"  {ln['dst']:<18} <- {ln['grp']:<28} NO ROUTE{flag}")
+            continue
+        log(f"  {ln['dst']:<18} <- {ln['tag'] if ln['kind'] == 'input' else ln['grp'] + ' (' + ln['tag'] + ')':<28}"
+            f" route {ln['L'] / 1000:5.1f} km, straight {ln['D'] / 1000:5.1f} km, ratio {ln['ratio']:4.2f}{flag}")
+    inp = [ln for ln in links if ln["kind"] == "input" and ln["src"] is not None]
+    if inp:
+        Ls = np.array([ln["L"] for ln in inp]) / 1000
+        log(f"  input links: {len(inp)}, route {Ls.min():.1f}-{np.median(Ls):.1f}-{Ls.max():.1f} km (min-median-max), "
+            f"{sum(ln['ratio'] > CHAIN_FLAG for ln in inp)} flagged")
+
+
+def log_mst(towns, edges, res):
+    log(f"\nstreet connections (editor: Euclidean MST of the towns, Prim): {len(edges)} edges; checks: road route "
+        f"<= {ROUTE['ratio']} x straight + {ROUTE['slack'] / 1000:.0f} km (grade <= {ROUTE['grade'] * 100:.0f} %, "
+        f"bridges <= {ROUTE['bridge']:.0f} m); with > {ROUTE['water_run']:.0f} m of water on the straight line the "
+        f"road must stay within x{ROUTE['detour']} + 200 m (a short bridge near the line)")
+    for (a, b), r in zip(edges, res):
+        st = "ok" if r["ok"] else "FAIL: " + "; ".join(r["why"])
+        if r["ok"] and r["warn"]:
+            st += (" (water on the line, bridged close by)" if r["water"] > ROUTE["water_run"]
+                   else " (low banks < 2 m at a crossing)")
+        log(f"  {towns[a]['name']:>10} - {towns[b]['name']:<10} {r['D'] / 1000:5.2f} km, water run "
+            f"{r['water']:4.0f} m, route {r['L'] / 1000:5.2f} km (x{r['ratio']:.2f})"
+            + (f", bridge {r['bridge']:.0f} m" if r["bridge"] else "") + f"  {st}")
+    ok = sum(r["ok"] for r in res)
+    if res:
+        log(f"  {ok}/{len(res)} edges pass; longest water run {max(r['water'] for r in res):.0f} m, "
+            f"route ratio max {max(r['ratio'] for r in res):.2f}")
 
 
 # --------------------------------------------------------------------------
@@ -854,6 +2397,26 @@ def lua_text(industries, towns):
               f"\t\t\t\tsizeFactors = {{ {sf}, }},", "\t\t\t},"]
     L += ["\t\t},", "\t}", "end"]
     return "\r\n".join(L)
+
+
+def read_lua(T, path):
+    """Towns and industries of a towns_industries file (editor export or ours)."""
+    s = open(path, encoding="utf-8", errors="replace").read()
+    ti = s.find("towns =")
+    inds = []
+    for m in re.finditer(r'angle = (\S+?),\s*fileName = "::/industries/(\w+)/.*?x = (-?[\d.]+),\s*y = (-?[\d.]+)',
+                         s[:ti], re.S):
+        x, y = float(m.group(3)), float(m.group(4))
+        if m.group(2) in INDUSTRIES:
+            inds.append(dict(tag=m.group(2), x=x, y=y, ij=T.cell(x, y), angle=float(m.group(1)), level=0, site=""))
+    towns = []
+    for m in re.finditer(r'name = "((?:[^"\\]|\\.)*)",\s*position = \{\s*x = (-?[\d.]+),\s*y = (-?[\d.]+),.*?'
+                         r'sizeFactors = \{([^}]*)\}', s[ti:], re.S):
+        x, y = float(m.group(2)), float(m.group(3))
+        sf = [float(v) for v in m.group(4).replace(",", " ").split()]
+        towns.append(dict(name=m.group(1), x=x, y=y, ij=T.cell(x, y), size=sf or [1, 1, 1], kind="?", note="",
+                          needs={}, coastal=False))
+    return towns, inds
 
 
 def load_font(size, bold=False):
@@ -891,33 +2454,58 @@ def draw_marker(d, x, y, kind, colour, r):
 
 
 PLATEAU_RING = (255, 140, 0)
+ISLAND_RING = (0, 230, 255)
+EDGE_OK, EDGE_WARN, EDGE_BAD = (255, 255, 255), (255, 200, 0), (255, 40, 40)
 
 
-def render(T, towns, industries, path, title):
-    """Shaded map under a header (title + legend); towns as white discs
-    sized by their mean size factor with a ring for the footprint;
-    industries as markers: square = fields, triangle = hills, circle =
-    processing, diamond = water; an orange ring marks a plateau site."""
+def render(T, towns, industries, path, title, edges=(), res=(), links=(), cov=None, sites=()):
+    """Shaded map under a header (title + legends): dead zones tinted red,
+    street MST (white = ok, amber = low banks, red = fails; thin = the road
+    route), chain links (thin, coloured by processor), towns as white discs
+    sized by their mean size factor with the site-type letter, industries
+    as markers (square = fields, triangle = hills, circle = processing,
+    diamond = water; orange ring = plateau site)."""
     step = max(1, math.ceil((T.n - 1) / 2048))           # preview <= ~2049 px
-    mp = Image.fromarray(colorize(T.hf[::step, ::step], PX_FINE * step))
+    rgb = colorize(T.hf[::step, ::step], PX_FINE * step).astype(np.float32)
+    if cov is not None:                                   # dead zones
+        dz = (cov["d"] > COVER_R) & T.main
+        dz = np.repeat(np.repeat(dz, C // step if C >= step else 1, 0), C // step if C >= step else 1, 1)
+        dz = dz[:rgb.shape[0], :rgb.shape[1]]
+        pad = np.zeros(rgb.shape[:2], bool)
+        pad[:dz.shape[0], :dz.shape[1]] = dz
+        rgb[pad] = rgb[pad] * 0.55 + np.array([220, 40, 40]) * 0.45
+    mp = Image.fromarray(rgb.astype(np.uint8))
     f_town, f_ind, f_title = load_font(22, bold=True), load_font(16), load_font(24, bold=True)
+    f_let = load_font(15, bold=True)
     probe = ImageDraw.Draw(mp)
-    rows = [("town (size, ring = 500 m footprint)", None)] + [
+    rows = [("town (size; letter = site type)", None)] + [
         (f"{INDUSTRIES[k]['label']} x{c}", k) for k, c in count_by_tag(industries).items()]
     if any(it["site"] == "plateau" for it in industries):
         rows.append(("plateau site", "plateau"))
+    if any(it["site"] == "island" for it in industries):
+        rows.append(("island site", "island"))
+    kinds = list(dict.fromkeys(t["kind"] for t in towns))
+    rows2 = [(f"{SITES[k][1]} {SITES[k][0]}", "site:" + k) for k in SITES if k in kinds]
+    rows2 += [("street MST ok", "e:ok"), ("ok, water / low-bank crossing", "e:warn"), ("fails", "e:bad"),
+              ("road route", "e:route"),
+              ("chain link", "e:chain"), (f"> {COVER_R / 1000:.1f} km from anything", "e:dead")]
     lines, x = [[]], 14
-    for text, tag in rows:                   # wrap the legend
-        w = 26 + probe.textlength(text, font=f_ind) + 26
-        if x + w > mp.width - 14:
+    for group in (rows, rows2):
+        if lines[-1]:
             lines.append([])
             x = 14
-        lines[-1].append((x, text, tag))
-        x += w
+        for text, tag in group:                 # wrap the legend
+            w = 26 + probe.textlength(text, font=f_ind) + 22
+            if x + w > mp.width - 14:
+                lines.append([])
+                x = 14
+            lines[-1].append((x, text, tag))
+            x += w
     top = 48 + 26 * len(lines)
     img = Image.new("RGB", (mp.width, mp.height + top), (20, 20, 20))
     img.paste(mp, (0, top))
-    d = ImageDraw.Draw(img)
+    d = ImageDraw.Draw(img, "RGBA")
+    pxc = lambda c: (c[1] * DX / (PX_FINE * step), top + c[0] * DX / (PX_FINE * step))
     px = lambda x, y: ((x + T.half) / (PX_FINE * step), top + (T.half - y) / (PX_FINE * step))
     boxes = []                               # occupied screen boxes (markers, labels)
     overlaps = lambda b: any(b[0] < c[2] and c[0] < b[2] and b[1] < c[3] and c[1] < b[3] for c in boxes)
@@ -933,6 +2521,20 @@ def render(T, towns, industries, path, title):
         boxes.append((tx, ty, tx + w, ty + h))
         d.text((tx, ty), text, fill=(255, 255, 255), font=font, stroke_width=sw, stroke_fill=(0, 0, 0))
 
+    for s in sites:                          # debug: all candidate sites
+        x, y = pxc(s["ij"])
+        d.ellipse([x - 7, y - 7, x + 7, y + 7], outline=(255, 255, 255, 140), width=1)
+        d.text((x + 8, y - 8), SITES[s["kind"]][1], fill=(255, 255, 255, 160), font=f_ind)
+    for ln in links:
+        if ln["src"] is None or ln["kind"] != "input":
+            continue
+        col = INDUSTRIES[ln["dst"]]["colour"] if ln["dst"] in INDUSTRIES else (255, 255, 255)
+        d.line([pxc(ln["src"]), pxc(ln["dst_ij"])], fill=tuple(col) + (150,), width=2)
+    for (a, b), r in zip(edges, res):
+        if r["path"]:
+            d.line([pxc(c) for c in r["path"][::3]] + [pxc(r["path"][-1])], fill=(255, 255, 255, 110), width=2)
+        col = EDGE_BAD if not r["ok"] else EDGE_WARN if r["warn"] else EDGE_OK
+        d.line([px(towns[a]["x"], towns[a]["y"]), px(towns[b]["x"], towns[b]["y"])], fill=col + (230,), width=4)
     for t in towns:
         x, y = px(t["x"], t["y"])
         r = TOWN["r_fp"] / (PX_FINE * step)
@@ -940,15 +2542,18 @@ def render(T, towns, industries, path, title):
     marks = []
     for it in industries:
         x, y = px(it["x"], it["y"])
-        if it["site"] == "plateau":
-            d.ellipse([x - 17, y - 17, x + 17, y + 17], outline=PLATEAU_RING, width=4)
+        if it["site"] in ("plateau", "island"):
+            d.ellipse([x - 17, y - 17, x + 17, y + 17], outline=PLATEAU_RING if it["site"] == "plateau"
+                      else ISLAND_RING, width=4)
         draw_marker(d, x, y, marker_kind(it["tag"]), INDUSTRIES[it["tag"]]["colour"], 9)
         marks.append((x, y, 18 if it["site"] else 12, INDUSTRIES[it["tag"]]["label"], f_ind, 2))
     for t in towns:
         x, y = px(t["x"], t["y"])
         s = sum(t["size"]) / 3
-        r = 6 + 4 * s
+        r = 9 + 4 * s
         d.ellipse([x - r, y - r, x + r, y + r], fill=(255, 255, 255), outline=(0, 0, 0), width=3)
+        let = SITES[t["kind"]][1]
+        d.text((x - d.textlength(let, font=f_let) / 2, y - 9), let, fill=(0, 0, 0), font=f_let)
         marks.insert(0, (x, y, r, f"{t['name']} {s:.1f}", f_town, 3))
     boxes += [(x - r, y - r, x + r, y + r) for x, y, r, *_ in marks]
     for m in marks:                          # town labels first
@@ -959,12 +2564,28 @@ def render(T, towns, industries, path, title):
         for x, text, tag in line:
             if tag is None:
                 d.ellipse([x, y - 8, x + 16, y + 8], fill=(255, 255, 255), outline=(0, 0, 0), width=2)
-            elif tag == "plateau":
-                d.ellipse([x, y - 9, x + 18, y + 9], outline=PLATEAU_RING, width=3)
+            elif tag in ("plateau", "island"):
+                d.ellipse([x, y - 9, x + 18, y + 9], outline=PLATEAU_RING if tag == "plateau" else ISLAND_RING,
+                          width=3)
+            elif tag.startswith("site:"):
+                d.ellipse([x, y - 9, x + 18, y + 9], fill=(255, 255, 255), outline=(0, 0, 0), width=2)
+                let = SITES[tag[5:]][1]
+                d.text((x + 9 - d.textlength(let, font=f_let) / 2, y - 9), let, fill=(0, 0, 0), font=f_let)
+                text = text[2:]
+                d.text((x + 26, y - 10), text, fill=(235, 235, 235), font=f_ind)
+                continue
+            elif tag.startswith("e:"):
+                e = tag[2:]
+                if e == "dead":
+                    d.rectangle([x, y - 8, x + 18, y + 8], fill=(150, 60, 50))
+                else:
+                    col, wd = {"ok": (EDGE_OK, 4), "warn": (EDGE_WARN, 4), "bad": (EDGE_BAD, 4),
+                               "route": ((170, 170, 170), 2), "chain": ((240, 180, 40), 2)}[e]
+                    d.line([(x, y), (x + 18, y)], fill=col, width=wd)
             else:
                 draw_marker(d, x + 8, y, marker_kind(tag), INDUSTRIES[tag]["colour"], 7)
             d.text((x + 26, y - 10), text, fill=(235, 235, 235), font=f_ind)
-    img.save(path, optimize=True)
+    img.save(path)
 
 
 def count_by_tag(industries):
@@ -977,10 +2598,10 @@ def count_by_tag(industries):
 # --------------------------------------------------------------------------
 # validation at 4 m: decode the written positions back onto the heightmap
 
-def validate(T, towns, industries):
-    rows, errors = [], []
+def validate(T, towns, industries, res, approach):
+    rows, errors, warns = [], [], []
     for t in towns:
-        st, bad = site_check(T, t["x"], t["y"], "town")
+        st, bad = site_check(T, t["x"], t["y"], "town", t.get("check", ""))
         rows.append(dict(st, kind="town", level=0))
         errors += [f"town {t['name']} ({t['x']}, {t['y']}): {b}" for b in bad]
     for it in industries:
@@ -988,17 +2609,21 @@ def validate(T, towns, industries):
         kind = it["tag"] + (" plateau" if it["site"] == "plateau" else "")
         rows.append(dict(st, kind=kind, level=it["level"]))
         errors += [f"{kind} ({it['x']}, {it['y']}): {b}" for b in bad]
+        if (not INDUSTRIES[it["tag"]]["water"] and it["site"] != "island" and approach is not None
+                and not approach[it["ij"]]):
+            warns.append(f"{kind} ({it['x']}, {it['y']}): no road approach to a town within "
+                         f"{ROUTE['ratio']} x straight + {ROUTE['slack'] / 1000:.0f} km")
     # spacing and chains
     for a in range(len(towns)):
         for b in range(a + 1, len(towns)):
             dd = math.dist((towns[a]["x"], towns[a]["y"]), (towns[b]["x"], towns[b]["y"]))
-            if dd < TOWN["spacing"] * 0.5 - 1:
+            if dd < TOWN["min_spacing"] - DX:
                 errors.append(f"towns {towns[a]['name']} and {towns[b]['name']} only {dd:.0f} m apart")
     for it in industries:
         for t in towns:
             dd = math.dist((it["x"], it["y"]), (t["x"], t["y"]))
-            if dd < IND_GAP - DX:
-                errors.append(f"{it['tag']} only {dd:.0f} m from {t['name']}")
+            if dd < town_gap(t, it["tag"]) - 2 * DX:
+                errors.append(f"{it['tag']} only {dd:.0f} m from {t['name']} (size {sum(t['size']) / 3:.1f})")
         if INDUSTRIES[it["tag"]]["water"] and T.harbours:
             if float(T.d_harbour[T.cell(it["x"], it["y"])]) < HARBOUR_GAP - DX:
                 errors.append(f"{it['tag']} ({it['x']}, {it['y']}) in the deep harbour basin")
@@ -1016,7 +2641,10 @@ def validate(T, towns, industries):
         for c in t["needs"].values():
             if TOWN_CARGOS[c][2] not in have:
                 errors.append(f"town {t['name']} needs {c} but no {TOWN_CARGOS[c][2]} is placed")
-    return rows, errors
+    for r in res:
+        if not r["ok"]:
+            errors.append("street MST edge fails: " + "; ".join(r["why"]))
+    return rows, errors, warns
 
 
 def summary(rows, towns, industries):
@@ -1046,17 +2674,40 @@ def summary(rows, towns, industries):
             f"  {lv:>5}  {rise:>6}")
 
 
+def log_towns(T, towns):
+    log(f"\n{'town':<11}{'site type':<19}{'size':>5}  {'h m':>5}  {'sea km':>6}  {'province':<8}  why")
+    for t in sorted(towns, key=lambda t: -sum(t["size"])):
+        log(f"{t['name']:<11}{SITES[t['kind']][0]:<19}{sum(t['size']) / 3:>5.1f}  {T.h[t['ij']]:>5.0f}  "
+            f"{T.d_sea[t['ij']] / 1000:>6.1f}  {ZONE_NAMES.get(int(T.zone[t['ij']]), '-'):<8}  {t['note']}")
+
+
+def nn_stats(towns):
+    P = np.array([(t["x"], t["y"]) for t in towns], float)
+    if len(P) < 2:
+        return "-"
+    D = np.hypot(P[:, None, 0] - P[None, :, 0], P[:, None, 1] - P[None, :, 1])
+    np.fill_diagonal(D, np.inf)
+    nn = D.min(1)
+    return f"nearest-neighbour distance min {nn.min():.0f} m, mean {nn.mean():.0f} m"
+
+
 # --------------------------------------------------------------------------
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--map", required=True, help="map prefix, e.g. out/final/tf3_tropical_s3")
-    ap.add_argument("--towns", type=int, default=20, help="number of towns (default 20)")
+    ap.add_argument("--map", required=True, help="map prefix, e.g. out/test/claude_s19")
+    ap.add_argument("--towns", type=int, help="number of towns (default: the game's default for the map size, "
+                                              "floor(0.4 * floor(0.2 * km^2)): Large 16, Very Large 21)")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--out", help="output prefix (default: the --map prefix)")
     ap.add_argument("--count", nargs="*", default=[], metavar="TAG=N",
                     help="industry counts, e.g. --count farm=4 iron_ore_mine=1 coal_mine=1 steel_mill=1; "
                          "tags: " + ", ".join(INDUSTRIES))
+    ap.add_argument("--economy", choices=sorted(ECONOMY_HIDDEN), default="all",
+                    help="economy of the editor map: town needs use only cargo it knows (default all: the "
+                         "editor map is created with All industries; 'tropic' drops beverages/books/cement needs)")
+    ap.add_argument("--check", metavar="LUA", help="evaluate an existing towns_industries file instead")
+    ap.add_argument("--debug", action="store_true", help="draw all candidate town sites")
     args = ap.parse_args()
     counts = {k: v["count"] for k, v in INDUSTRIES.items()}
     for it in args.count:
@@ -1071,39 +2722,101 @@ def main():
 
     log(f"analysing {args.map}_heightmap.png")
     T = Terrain(args.map)
+    R = Router(T)
     land_km2 = (~T.wet).sum() * DX * DX / 1e6
+    zs = ", ".join(f"{ZONE_NAMES[z]} {(T.zone == z).sum() * DX * DX / 1e6:.0f}" for z in ZONE_NAMES)
     log(f"  {T.n} px = {(T.n - 1) * PX_FINE / 1000:.2f} km, {T.nc} cells @ {DX:.0f} m; land {land_km2:.0f} km^2, "
         f"sea {T.sea.mean() * 100:.0f}%, river water {T.river.sum() * DX * DX / 1e6:.2f} km^2, "
         f"flat land {T.flat.mean() * 100:.0f}%, deep harbours {len(T.harbours)}")
-    if args.towns > TOWN["density"] * land_km2:
-        log(f"  warning: {args.towns} towns exceed the game's {TOWN['density']}/km^2 of land")
+    log(f"  provinces (km^2): {zs}  [{time.time() - T0:.1f} s]")
+
+    if args.check:
+        towns, industries = read_lua(T, args.check)
+        log(f"\nchecking {args.check}: {len(towns)} towns, {len(industries)} industries; {nn_stats(towns)}")
+        edges = prim_mst([t["ij"] for t in towns])
+        res = [edge_check(T, R, towns[a]["ij"], towns[b]["ij"]) for a, b in edges]
+        log_mst(towns, edges, res)
+        links = chain_links(T, R, towns, industries)
+        log_links([ln for ln in links if ln["kind"] == "input"])
+        cov = coverage(T, towns, industries)
+        log("\ncoverage: " + fmt_cov(cov) + "\n  hill regions: " + fmt_regions(region_cover(T, towns, industries)))
+        P = Placer(T, R, towns, rng)
+        bad = [it for it in industries if not INDUSTRIES[it["tag"]]["water"] and not P.approach[it["ij"]]]
+        log(f"industries without a road approach to a town: {len(bad)}"
+            + "".join(f"\n  {it['tag']} ({it['x']:.0f}, {it['y']:.0f})" for it in bad))
+        png = f"{out}_check.png"
+        render(T, towns, industries, png, f"{Path(args.check).name} (check)", edges, res, links, cov)
+        log(f"written: {png}  [{time.time() - T0:.1f} s]")
+        return
+
+    n_towns = args.towns if args.towns is not None else int(TOWN["share"] * int(TOWN["density"] * T.km2))
+    log(f"  towns: {n_towns}" + ("" if args.towns is not None else
+                                 f" (game default for {T.km2:.0f} km^2: floor(0.4 * floor(0.2 * km^2)))"))
     reserved = reserve_plateaus(T, counts, rng)
-    towns = place_towns(T, args.towns, rng, [p[:2] for v in reserved.values() for p in v])
-    log(f"towns: {len(towns)}")
-    industries, unplaced = place_industries(T, towns, counts, rng, reserved)
-    need_count = town_needs(towns, set(count_by_tag(industries)), rng)
+    sites = find_sites(T, R, rng)
+    kinds = {}
+    for s in sites:
+        kinds[s["kind"]] = kinds.get(s["kind"], 0) + 1
+    log("  candidate town sites: " + ", ".join(f"{SITES[k][0]} {v}" for k, v in kinds.items())
+        + f"; passes {len(getattr(T, 'passes', []))}  [{time.time() - T0:.1f} s]")
+    picker = TownPicker(T, R, sites, [p[:2] for v in reserved.values() for p in v])
+    picker.choose(n_towns)
+    n_geo = len(picker.chosen)
+    picker.gap_fill(n_towns, (), 1300.0)
+    towns, names = make_towns(T, picker.chosen, rng)
+    log(f"towns: {n_geo} at geographic sites + {len(towns) - n_geo} small towns on land still free (gap fill); "
+        f"{nn_stats(towns)}  [{time.time() - T0:.1f} s]")
+    P = place_industries(T, R, towns, counts, rng, reserved)
+    towns = make_room(T, picker, P, towns, counts)
+    picker.report(n_towns)
+    edges, res = picker.result()
+    log(f"towns: {len(towns)}; {nn_stats(towns)}  [{time.time() - T0:.1f} s]")
+    industries = industry_list(T, P, rng)
+    cov0 = coverage(T, towns, industries)
+    log(f"coverage before the fill: {fmt_cov(cov0)}\n  hill regions: {fmt_regions(region_cover(T, towns, industries))}"
+        f"  [{time.time() - T0:.1f} s]")
+    fill_coverage(T, P, towns)
+    industries = industry_list(T, P, rng)
+    cov = coverage(T, towns, industries)
+    log(f"coverage after: {fmt_cov(cov)}\n  hill regions: {fmt_regions(region_cover(T, towns, industries))}"
+        f"  [{time.time() - T0:.1f} s]")
+    def supply(t, tag):
+        land = [it["ij"] for it in industries if it["tag"] == tag and not INDUSTRIES[tag]["water"]]
+        water = [it["ij"] for it in industries if it["tag"] == tag and INDUSTRIES[tag]["water"]]
+        return float(R.chain_field(land, water)[1][t["ij"]])
+    need_count = town_needs(towns, set(count_by_tag(industries)), rng, args.economy, supply)
     log("town needs: " + ", ".join(f"{c} x{n}" for c, n in sorted(need_count.items())))
+
+    log_towns(T, towns)
+    log_mst(towns, edges, res)
+    links = chain_links(T, R, towns, industries)
+    log_links(links)
 
     lua = f"{out}_towns_industries.lua"
     with open(lua, "w", newline="") as f:
         f.write(lua_text(industries, towns))
     png = f"{out}_placement.png"
-    title = f"{Path(args.map).name}  seed {args.seed}: {len(towns)} towns, {len(industries)} industries"
-    render(T, towns, industries, png, title)
+    title = (f"{Path(args.map).name}  seed {args.seed}: {len(towns)} towns, {len(industries)} industries; street MST "
+             f"{sum(r['ok'] for r in res)}/{len(res)} edges pass; {cov['share'] * 100:.0f}% of land within "
+             f"{COVER_R / 1000:.1f} km of a town or industry")
+    render(T, towns, industries, png, title, edges, res, links, cov, sites if args.debug else ())
 
-    rows, errors = validate(T, towns, industries)
+    rows, errors, warns = validate(T, towns, industries, res, P.approach)
     summary(rows, towns, industries)
     n_want = sum(v for v in counts.values())
-    log(f"\nplaced {len(towns)}/{args.towns} towns, {len(industries)}/{n_want} industries")
-    for tag, n, why in unplaced:
+    log(f"\nplaced {len(towns)}/{n_towns} towns, {len(industries)} industries ({n_want} wanted + "
+        f"{len(industries) - n_want + sum(n for _, n, _ in P.unplaced)} coverage fill)")
+    for tag, n, why in P.unplaced:
         log(f"  not placed: {tag} x{n} - {why}")
-    log(f"written: {lua}, {png}")
+    for w in warns:
+        log(f"  warning: {w}")
+    log(f"written: {lua}, {png}  [{time.time() - T0:.1f} s, {R.calls} route searches]")
     if errors:
         log("VALIDATION FAILED:\n  " + "\n  ".join(errors))
         sys.exit(1)
     log("validation OK: every site passes its 4 m check (water industries on open water with their "
         "clearance, land ones on dry, road-connected land with their slope rules), spacing kept, every "
-        "input chain and town need supplied")
+        "street MST edge buildable, every input chain and town need supplied")
 
 
 if __name__ == "__main__":

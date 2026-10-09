@@ -37,7 +37,11 @@ generator (`.gen.lua` + node tree) is explicitly **not** required.
 - **Meanders only on wide soft alluvium** (deltas, broad plains). In valleys
   confined by hills a river follows the valley with mild irregular wandering.
 - Water Level in the import is always **0 m** (the wiki's recommendation).
-- **Target size: Large 1:1 (3585 px, 14.3 km)**, the default `--size`.
+- **Target size: Very Large 1:1 (4097 px, 16.4 km)**, the default `--size`
+  (chosen 2026-10-08 so enough towns fit; Large 3585 before), with **20
+  towns** (`--towns 20`; the game's own default there would be 21). A seed
+  gives a different landscape at each size (the noise is drawn on the map
+  grid), so seeds must be re-chosen when the size changes.
 - **Seed 37 is the canonical map** (chosen 2026-10-08 from a 12-seed sheet;
   shortlist 37, 41, 29, 19, 11): sea on the east, three parallel rivers in
   their own valleys from the range in the SW, an open karst plain in the
