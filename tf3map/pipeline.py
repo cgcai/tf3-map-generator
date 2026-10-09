@@ -168,7 +168,7 @@ def generate(args, P):
         Image.fromarray(colorize(hc, dxc)).save(f"{args.out}_dbg1_evolved.png")
 
     # 5b. caprock mesas on the red-bed zone
-    hc = danxia(hc, zones["plat"], ocean_c, dxc, P)
+    hc = danxia(hc, zones["plat"], ocean_c, dxc, P, args.seed, zones["trend"])
 
     # 6. alluvial valley floors, at most fill_relief of the local valley depth
     hf, order, _ = priority_flood(hc.ravel(), ocean_c.ravel(), nc, nc, 1e-4)

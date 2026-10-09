@@ -38,9 +38,14 @@ generator (`.gen.lua` + node tree) is explicitly **not** required.
   confined by hills a river follows the valley with mild irregular wandering.
 - Water Level in the import is always **0 m** (the wiki's recommendation).
 - **Target size: Large 1:1 (3585 px, 14.3 km)**, the default `--size`.
-- **Seed 19 is the canonical map** (the user's favourite: distinct zones,
-  large open plains, plateaus that give a reason to climb). Keep its open
-  plains open; put some resources on plateau tops.
+- **Seed 37 is the canonical map** (chosen 2026-10-08 from a 12-seed sheet;
+  shortlist 37, 41, 29, 19, 11): sea on the east, three parallel rivers in
+  their own valleys from the range in the SW, an open karst plain in the
+  north, Ha Long islands offshore, a natural upland basin in the NW hills.
+  Earlier canonical seed 19 (distinct zones, large open plains, plateaus
+  that give a reason to climb) stays a regression check. Every region,
+  including karst islands and hills, needs a reason to go there (a town or
+  industries); put some resources on plateau tops.
 - **Not flat**: South China is mostly hills ("eight parts mountain, one part
   water, one part farmland"); flat land is deltas, coastal plains, paddy
   valley floors and basins. The shipped TF3 maps have 21-39% of land steeper
@@ -191,13 +196,18 @@ wheels, no toolkit needed).
 4. **Delta + rivers**: the largest river fills its drowned valley/bay with a
    flat plain (`build_delta`, geodesic distance through the water) and an
    explicit falling course to the front; bays it closes off silt up.
-   Drainage is re-routed and the rivers picked (`select_rivers`, D8 loops
-   cut). Floodplain profile `coast.fp_profile`: fp_grad plus a concave-up
+   Drainage is re-routed and the rivers picked (`select_rivers`: D8 loops
+   cut within 160 m, and wide detours within 1 km where the shortcut stays
+   on flat plain, e.g. a path skirting the delta's edge). Floodplain profile `coast.fp_profile`: fp_grad plus a concave-up
    `fp_rise` over the wet reach, so the banks rise from ~1 m at the mouth to
    ~12 m at the head (one water plane: an entrenched upper course stands in
    for a river that climbs).
 5. **Evolution after the rise** with river corridors pinned to the profiles
-   and deltas held; then Danxia caprock mesas (`landforms.danxia`).
+   and deltas held; then Danxia mesas (`landforms.danxia_blocks`): broad
+   blocks from the smoothed hill mass of the zone, split by gorges along two
+   joint sets, each a cuesta tilted down a regional dip (cliff 90-165 m on
+   the up-dip side, a climbable back slope on the other); own random stream.
+   `danxia_blocks = 0` restores the v5-v8 caprock transfer.
 6. **Valley floors** (`kernels.valley_fill`): alluvial fill by drainage area,
    capped by local relief, relaxed to a smooth harmonic surface; seams
    between floors and hillsides rounded.
@@ -303,10 +313,16 @@ Previews in `docs/iterations/`.
   channel (now a natural trough), too many towns (16) and a failed street
   connection (MST check in the placement tool). GPU backend merged.
   Corridor edges still leave low terraces (~1.5 m) beside the rivers.
+- **v9** (seed 37 canonical, from a 12-seed sheet): estuary funnels follow a
+  path smoothed in proportion to the channel width (a wide funnel no longer
+  traces small wiggles of the coarse path into a string of beads), meander
+  wavelength from the channel width, meanders fade out in the funnel mouth;
+  wide flat-plain detours cut; Danxia as tilted blocks (the caprock version
+  read as thin winding cliff lines). Shortlist 37/41/29/19/11 all clean.
 
 ## Next steps
 
-1. In game (v8): river banks (rock vs sand), navigability of the 1.3-2.4 m
+1. In game (v9, seed 37): river banks (rock vs sand), navigability of the 1.3-2.4 m
    deep rivers (they follow the shallow bay depth) and the harbour, street
    and industry connections with the new placement.
 2. Thought experiments asked by the user (not started): an offshore

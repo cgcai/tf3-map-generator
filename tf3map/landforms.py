@@ -20,7 +20,78 @@ from scipy import ndimage
 from .noise import spectral_noise, smoothstep
 
 
-def danxia(h, zone, ocean, dx, P):
+def danxia(h, zone, ocean, dx, P, seed=0, trend=0.0):
+    """Red-bed (Danxia) landforms in `zone`: blocky mesas (danxia_blocks = 1,
+    danxia_blocks()) or the earlier caprock transfer (0, danxia_caprock())."""
+    if not P.get("danxia_blocks", 1):
+        return danxia_caprock(h, zone, ocean, dx, P)
+    return danxia_blocks(h, zone, ocean, dx, P, seed, trend)
+
+
+def danxia_blocks(h, zone, ocean, dx, P, seed, trend):
+    """Danxia mesas as at Danxiashan: massive red-sandstone blocks with flat
+    or gently domed tops and sheer walls 100-200 m high, standing on flat
+    valley floors and split by narrow, straight gorges along two joint sets.
+    Footprints come from the smoothed hill mass of the zone (broad blocks,
+    not every interfluve), cut by the joints and cleaned of slivers; each
+    block gets its own wall height; the ground between blocks drops towards
+    the valley floor. Uses its own random stream (seed), so the map's other
+    random draws are unchanged."""
+    w = np.where(ocean, 0.0, zone)
+    if w.max() <= 0.05:
+        return h
+    rng = np.random.default_rng([int(seed), 0xDA])
+    n = h.shape[0]
+    R = int(P.get("danxia_base_r", 600.0) / dx)
+    base = ndimage.gaussian_filter(ndimage.minimum_filter(h, size=2 * R + 1), R / 2)
+    base = np.minimum(base, h)
+    hs = ndimage.gaussian_filter(h, P.get("danxia_smooth", 150.0) / dx)
+    rel = np.maximum(hs - base, 0.0)
+    relmax = ndimage.maximum_filter(rel, size=int(1500.0 / dx) | 1) + 1.0
+    nz = spectral_noise(n, rng, beta=2.5, lmax=1500 / dx, lmin=250 / dx)
+    F = rel / relmax + P.get("danxia_noise", 0.18) * nz
+    mesa = (F > P.get("danxia_frac", 0.45)) & (w > 0.5) & (rel > P.get("danxia_min_rel", 25.0))
+    # two joint sets, roughly along and across the structural trend; each
+    # gorge runs for a while and stops (noise-gated), slightly irregular
+    yy, xx = np.mgrid[0:n, 0:n] * dx
+    wy = spectral_noise(n, rng, beta=3.0, lmax=1200 / dx, lmin=300 / dx) * P.get("danxia_joint_wobble", 35.0)
+    gorge = np.zeros_like(mesa)
+    for k, (ang, sp) in enumerate(((trend + rng.uniform(-0.2, 0.2), P.get("danxia_joint_sp", 900.0)),
+                                   (trend + np.pi / 2 + rng.uniform(-0.25, 0.25), 1.2 * P.get("danxia_joint_sp", 900.0)))):
+        u = xx * math.cos(ang) + yy * math.sin(ang) + wy + rng.uniform(0, sp)
+        d = np.abs((u / sp) % 1.0 - 0.5) * sp                          # distance from the joint line (m), ...
+        d = 0.5 * sp - d                                               # ... lines at u = k sp
+        gate = spectral_noise(n, rng, beta=2.5, lmax=2500 / dx, lmin=400 / dx) > -0.3
+        gorge |= (d < 0.5 * P.get("danxia_gorge_w", 50.0)) & gate
+    mesa &= ~gorge
+    mesa = ndimage.binary_opening(mesa, structure=np.ones((3, 3)), iterations=2)
+    lab, nl = ndimage.label(mesa)
+    if nl == 0:
+        return h
+    sizes = ndimage.sum(np.ones_like(lab), lab, index=np.arange(1, nl + 1)) * dx * dx
+    big = np.concatenate([[False], sizes >= P.get("danxia_min_area", 0.06e6)])
+    mesa = big[lab]
+    # per block: wall height and a top that keeps a little of the hill's
+    # form. The red beds dip gently (one regional dip, across the strike):
+    # each block is a cuesta, its wall highest on the up-dip side and its
+    # top sloping down to a low step on the other, the way up.
+    wall = np.concatenate([[0.0], P["danxia_cliff"] * rng.uniform(0.8, 1.5, nl)])[lab]
+    dip = trend + math.pi / 2 + (math.pi if rng.uniform() < 0.5 else 0.0)
+    pd = xx * math.cos(dip) + yy * math.sin(dip)
+    idx = np.arange(1, nl + 1)
+    p0 = np.concatenate([[0.0], ndimage.minimum(pd, lab, idx)])[lab]
+    p1 = np.concatenate([[1.0], ndimage.maximum(pd, lab, idx)])[lab]
+    q = np.clip((pd - p0) / np.maximum(p1 - p0, dx), 0.0, 1.0)
+    top = base + wall * (1.0 - P.get("danxia_dip", 0.85) * q) + P.get("danxia_dome", 0.15) * rel
+    # between the blocks the ground falls towards the valley floor; gorges
+    # are cut to it
+    low = base + P.get("danxia_low_keep", 0.35) * np.maximum(h - base, 0.0)
+    low = np.where(gorge, base + 2.0, low)
+    new = np.where(mesa, top, np.minimum(h, low))
+    return h + w * (new - h)
+
+
+def danxia_caprock(h, zone, ocean, dx, P):
     """Caprock mesas on red sandstone (Danxia landform). Inside `zone`
     (0..1), ground above a local cap level is lifted by danxia_cliff and its
     relief compressed to danxia_top, so hills become flat-topped mesas and

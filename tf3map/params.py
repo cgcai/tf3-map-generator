@@ -20,6 +20,15 @@ PARAMS = {
     "range_aniso": 3.2,    # ranges are this many times longer than wide
     "saddle_depth": 0.6,   # share of range uplift missing at saddles/passes
     "danxia_cliff": 110.0, # height of the caprock cliffs (m)
+    "danxia_blocks": 1,    # 1: blocky mesas split by joint gorges; 0: caprock transfer (v5-v8)
+    "danxia_frac": 0.45,   # blocks: footprint threshold on the relative smoothed hill mass ...
+    "danxia_noise": 0.18,  # ... perturbed by this much noise
+    "danxia_joint_sp": 900.0,  # joint gorge spacing (m) ...
+    "danxia_gorge_w": 50.0,    # ... and width (m)
+    "danxia_min_area": 0.06e6, # smallest block (m^2)
+    "danxia_dome": 0.15,   # share of the hill relief kept on the block tops
+    "danxia_dip": 0.85,    # share of a block's wall height lost down the dip (cuesta back slope)
+    "danxia_low_keep": 0.35,   # share of the relief kept between blocks
     "danxia_top": 0.3,     # mesa-top relief kept, as a share of the hill relief
     "danxia_cap": 0.2,     # cap level above the local mean height, in local relief units
     "plateau_cliff_deg": 62.0,  # threshold slope of the red-bed cliffs
