@@ -261,14 +261,20 @@ world scale*, so judge maps at their real size.
   and river stats, targets coloured) and `NAME.json`. `--image crop` shows
   the 4 m crops, `--reuse` skips finished seeds.
 - `tools/place_towns_industries.py --map PREFIX [--towns N] [--seed S]
-  [--industries raw|starter|all | --all-industries] [--check FILE.lua]`
+  [--industries demand|raw|starter|all | --all-industries] [--check FILE.lua]`
   writes `PREFIX_towns_industries.lua` (editor import) and
   `PREFIX_placement.png`: towns at geographic sites (+ upland villages) up
   to --towns (a cap), the editor's town-connection MST checked buildable,
   terrain- and route-aware industries, no ports, self-validating. Default
-  `raw`: only input-free industries (the game spawns processors as it
-  develops: industryDevelopment.spawnIndustries, a processor needs its
-  requiredIndustryTags on the map); `all` places every chain. Town needs:
+  `demand`, as the editor does (map_editor.tl generates industries from the
+  towns' cargo needs; the vanilla export's industries are exactly its
+  towns' need chains): per needed cargo, the chain from all.eco
+  `cargoRequiredIndustries`, count ~ 2.7 x towns needing it x weight (K
+  fitted to the vanilla export), nothing else (no mines unless a chain
+  needs them). The game spawns more as it develops
+  (industryDevelopment.spawnIndustries, a processor needs its
+  requiredIndustryTags on the map). `raw` = only input-free industries,
+  `starter` + tier-0 processors, `all` = every chain. Town needs:
   1 commercial + 1 industrial, tier 0, as the game starts every town
   (more only at levels 5/7/9/11 after deliveries).
   Industry names cannot be imported (the editor's record has position,

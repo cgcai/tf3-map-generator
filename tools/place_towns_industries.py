@@ -6,7 +6,7 @@ generated TF3 map, written as a Map Editor "towns_industries" import file
 
 Usage
   python tools/place_towns_industries.py --map out/vl3/s17 [--towns N]
-         [--industries raw|starter|all | --all-industries] [--seed 1]
+         [--industries demand|raw|starter|all | --all-industries] [--seed 1]
          [--out PREFIX] [--count farm=4 steel_mill=1 ...] [--economy tropic|all] [--debug]
   python tools/place_towns_industries.py --map MAP --check FILE.lua
          (evaluate an existing towns_industries file: street MST, coverage, chains)
@@ -65,7 +65,15 @@ Model (16 m analysis grid)
             resource industries in every hill / range / mesa region (1 + 1 per
             15 km^2, until 80 % of it is within 2.5 km), then in the remaining
             dead zones (land > 3 km from any town or industry).
-  Sets      --industries raw (default): the primary resources only (farms,
+  Sets      --industries demand (default), as the game does: the editor
+            generates industries from the towns' cargo needs (map_editor.tl),
+            per cargo the chain in economy/<eco>.eco.lua cargoRequiredIndustries,
+            count ~ DEMAND_K x towns needing it x weight (fitted on the vanilla
+            export, which holds exactly its needs' chains). Needs are picked
+            first (balanced, tier 0, suppliable near the town), then only those
+            chains are placed; hill resources lean into unserved land, and a
+            raw input > 9 km from its processor is moved nearer.
+            --industries raw: the primary resources only (farms,
             plantations, forests, mines, quarries, clay/sand pits, oil wells
             and platforms, fishing grounds, sand dredger); the game spawns the
             processors during play (industryDevelopment.spawnIndustries, toward
@@ -220,6 +228,64 @@ for _t, _s in INDUSTRIES.items():
 # industrial needs every town starts with; the vanilla editor export holds
 # only tier-0 types. all: everything in INDUSTRIES with today's counts.
 RAW = tuple(k for k, v in INDUSTRIES.items() if not v["needs"]) + ("livestock_farm",)
+# The game's demand model (economy/*.eco.lua cargoRequiredIndustries): per
+# cargo a town needs, the industries of its chain with a weight each; the
+# editor generates industries from the towns' cargo needs (map_editor.tl:
+# "include towns when generating industries we need them cargo needs") and
+# the vanilla editor export holds exactly the chains of its towns' needs, in
+# counts ~= DEMAND_K x (towns needing the cargo) x weight (DEMAND_K fitted
+# there: 2.6-2.9 per type; a type shared by two chains, the farm, counted
+# once, by the larger). Tier-0 and tier-1 town cargos, weights rounded.
+ECON_REQ = {
+    "all": {
+        "vegetables": {"farm": 0.2131},
+        "fish": {"fishing_grounds": 0.1488},
+        "meat": {"farm": 0.2841, "livestock_farm": 0.103},
+        "planks": {"forest": 0.0781, "saw_mill": 0.0343},
+        "fuel": {"oil_platform": 0.103, "oil_refinery": 0.0687, "oil_well": 0.0687},
+        "bricks": {"bricks_works": 0.0343, "clay_pit": 0.1065},
+        "cement": {"cement_plant": 0.0687, "quarry": 0.2131},
+        "beverages": {"brewery": 0.0694, "farm": 0.142, "glass_works": 0.0258, "sand_excavator": 0.0391,
+                      "sand_pit": 0.0391},
+        "books": {"chemical_plant": 0.0517, "forest": 0.3125, "oil_platform": 0.0773, "oil_refinery": 0.0515,
+                  "oil_well": 0.0515, "paper_mill": 0.0687, "printing_press": 0.0687, "saw_mill": 0.1374},
+        "clothes": {"chemical_plant": 0.0689, "cotton_farm": 0.0947, "farm": 0.1515, "livestock_farm": 0.0549,
+                    "oil_platform": 0.103, "oil_refinery": 0.0687, "oil_well": 0.0687, "textile_factory": 0.0689,
+                    "weaving_mill": 0.0689},
+        "tinned_food": {"coal_mine": 0.0879, "farm": 0.2841, "fishing_grounds": 0.1488, "food_factory": 0.0687,
+                        "iron_ore_mine": 0.0799, "livestock_farm": 0.103, "steel_mill": 0.0258},
+        "furniture": {"forest": 0.1562, "furniture_factory": 0.0687, "glass_works": 0.0343,
+                      "sand_excavator": 0.0521, "sand_pit": 0.0521, "saw_mill": 0.0687},
+        "tools": {"chemical_plant": 0.0165, "forest": 0.0625, "oil_platform": 0.0247, "oil_refinery": 0.0165,
+                  "oil_well": 0.0165, "saw_mill": 0.0275, "tool_factory": 0.0413},
+        "machines": {"chemical_plant": 0.0236, "coal_mine": 0.2344, "iron_ore_mine": 0.2131,
+                     "machine_factory": 0.0794, "oil_platform": 0.0353, "oil_refinery": 0.0235, "oil_well": 0.0235,
+                     "steel_mill": 0.0689},
+    },
+    "tropic": {
+        "vegetables": {"farm": 0.2131},
+        "fish": {"fishing_grounds": 0.1488},
+        "meat": {"farm": 0.2841, "livestock_farm": 0.103},
+        "planks": {"forest": 0.0781, "saw_mill": 0.0343},
+        "fuel": {"oil_platform": 0.206, "oil_refinery": 0.0687},
+        "clothes": {"chemical_plant": 0.0689, "cotton_farm": 0.0947, "farm": 0.1515, "livestock_farm": 0.0549,
+                    "oil_platform": 0.206, "oil_refinery": 0.0687, "textile_factory": 0.0689, "weaving_mill": 0.0689},
+        "tinned_food": {"coal_mine": 0.0879, "farm": 0.2841, "fishing_grounds": 0.1488, "food_factory": 0.0687,
+                        "iron_ore_mine": 0.0799, "livestock_farm": 0.103, "steel_mill": 0.0258},
+        "furniture": {"forest": 0.1562, "furniture_factory": 0.0687, "glass_works": 0.0343,
+                      "sand_excavator": 0.1042, "saw_mill": 0.0687},
+        "tools": {"chemical_plant": 0.0165, "forest": 0.0625, "oil_platform": 0.0495, "oil_refinery": 0.0165,
+                  "saw_mill": 0.0275, "tool_factory": 0.0413},
+        "machines": {"chemical_plant": 0.0236, "coal_mine": 0.2344, "iron_ore_mine": 0.2131,
+                     "machine_factory": 0.0794, "oil_platform": 0.0706, "oil_refinery": 0.0235, "steel_mill": 0.0689},
+    },
+}
+DEMAND_K = 2.7
+# raw supply of each tier-0 town cargo: groups of raw types, one of each group
+# (alternatives inside a group), for choosing needs the terrain can supply
+DEMAND_RAW = {"vegetables": (("farm",),), "meat": (("livestock_farm",), ("farm",)), "fish": (("fishing_grounds",),),
+              "planks": (("forest",),), "fuel": (("oil_platform", "oil_well"),), "bricks": (("clay_pit",),),
+              "cement": (("quarry",),)}
 STARTER = RAW + ("saw_mill", "oil_refinery", "bricks_works", "cement_plant")
 SET_COUNTS = {"raw": {"rubber_farm": 1}, "starter": {"rubber_farm": 1}, "all": {}}
 
@@ -1689,6 +1755,68 @@ def make_towns(T, chosen, rng, names=None):
     return towns, names
 
 
+def raw_potential(T):
+    """Per raw type: distance (m) from every cell to the nearest site its
+    terrain rule allows (relax level 1, a province it suits, on the mainland
+    or on open water)."""
+    out = {}
+    for tag in sorted({t for groups in DEMAND_RAW.values() for g in groups for t in g}):
+        spec = INDUSTRIES[tag]
+        ok = np.isfinite(RULES[spec["rule"]](T, spec, 1)) & (T.d_edge >= EDGE_GAP)
+        ok &= T.sea if spec["water"] else (T.main & (np.asarray(zone_weight(T, spec["rule"])) > 0))
+        out[tag] = edt(ok) if ok.any() else np.full(T.h.shape, 1e9)
+    return out
+
+
+def demand_needs(T, towns, rng, economy):
+    """Start needs as the game gives them (1 commercial + 1 industrial,
+    tier 0, balanced across the towns: the game picks the least common
+    cargo), chosen so each chain can be supplied near the town: weight =
+    balance x how close the terrain allows the chain's raw supply (one of
+    each DEMAND_RAW group within ~5 km). Karst-bay towns are fishing towns."""
+    dist = raw_potential(T)
+    req = ECON_REQ[economy]
+    count = {}
+    for t in sorted(towns, key=lambda t: -sum(t["size"])):
+        t["needs"] = {}
+        for cat in ("com", "ind"):
+            opts = [c for c, (k, tier, _) in sorted(TOWN_CARGOS.items())
+                    if k == cat and tier == 0 and c in req and c in DEMAND_RAW and c not in ECONOMY_HIDDEN[economy]]
+            if not opts:
+                continue
+            top = max([count.get(c, 0) for c in opts] + [0])
+            w = []
+            for c in opts:
+                pot = min(max(float(np.exp(-(max(0.0, dist[r][t["ij"]] - 1500.0) / 5000.0) ** 2)) for r in g)
+                          for g in DEMAND_RAW[c])
+                bias = (1.6 if t["coastal"] else 0.5) if c == "fish" else (0.8 if t["coastal"] else 1.3) \
+                    if c == "vegetables" else 1.0
+                w.append(pot * bias * (1 + top - count.get(c, 0)) ** 2 * float(np.exp(rng.normal(0, 0.15))))
+            c = opts[int(np.argmax(w))]
+            if cat == "com" and t["kind"] == "islands" and "fish" in opts:
+                c = "fish"
+            count[c] = count.get(c, 0) + 1
+            t["needs"][cat] = c
+    return count
+
+
+def demand_counts(need_count, economy):
+    """Industries for the needed cargos, as the game scales them: per type
+    max over the cargos of DEMAND_K x towns x weight, rounded, at least one
+    per chain type. Returns (counts, {cargo: [(type, share)]})."""
+    req = ECON_REQ[economy]
+    w, chains = {}, {}
+    for c, n in need_count.items():
+        chains[c] = []
+        for t, f in req[c].items():
+            w[t] = max(w.get(t, 0.0), DEMAND_K * n * f)
+            chains[c].append((t, DEMAND_K * n * f))
+    counts = {k: 0 for k in INDUSTRIES}
+    for t, v in w.items():
+        counts[t] = max(1, int(round(v)))
+    return counts, chains
+
+
 def town_needs(towns, placed_tags, rng, economy, supply=None, spawnable=None, cities_tier1=False):
     """The cargo needs a town has at the start, by the game's rules:
     economy.townDevelopment.cargoNeedsPerTown = 2 and the economy's
@@ -1900,7 +2028,7 @@ def chain_w(L):
 CHAIN_MAX = (9000.0, 9000.0, 12000.0, np.inf)  # route cost limit to the nearest input per relax level
 
 
-def reserve_plateaus(T, counts, rng):
+def reserve_plateaus(T, counts, rng, towns=()):
     """Plateau sites, chosen before the towns (which then keep their
     distance): one industry per top, at most max_sites, hill pads (quarry,
     mines, oil well) before forests. Returns {tag: [(i, j, 0, "plateau")]}."""
@@ -1915,6 +2043,8 @@ def reserve_plateaus(T, counts, rng):
         noise = np.clip(1 + 0.25 * smooth_noise(T.h.shape, rng, 800), 0.4, 1.6)
         score = rule_plateau(T, INDUSTRIES[tag], 0) * noise
         score[~T.main | (T.d_water < 60) | (T.d_edge < EDGE_GAP) | np.isin(T.plateau_id, list(used))] = -np.inf
+        for t in towns:                      # (demand mode: towns are placed first)
+            block(score, *t["ij"], town_gap(t, tag))
         if pts:                              # spread over the plateau groups
             score = np.where(np.isfinite(score), score * (0.15 + 0.85 * (1 - np.exp(-dist_to(pts, T.h.shape) / 3000))),
                              -np.inf)
@@ -2087,6 +2217,9 @@ class Placer:
             base = base * (1 - 0.5 * np.exp(-dist_to(others, T.h.shape) / 2500))
         if near is not None:
             base = base * near
+        if getattr(self, "cover_pull", False) and spec["rule"] in HILL_RULES:   # resources out into the gaps
+            d = dist_to([t["ij"] for t in self.towns] + [p[:2] for v in self.placed.values() for p in v], T.h.shape)
+            base = base * (0.3 + 0.7 * np.clip(d / 4000.0, 0, 1))
         co = []                              # the other inputs of the processors this one feeds
         for k, sp in INDUSTRIES.items():
             if (self.counts.get(k, 0) > 0 or self.future) and any(tag in g for g in sp["needs"]):
@@ -2134,12 +2267,13 @@ class Placer:
         return got
 
 
-def place_industries(T, R, towns, counts, rng, reserved=None, future=False):
+def place_industries(T, R, towns, counts, rng, reserved=None, future=False, fixed=False):
     """Returns the Placer with the industries placed. future: processors are
     left to the game's spawning; raw inputs of the same processor are still
     drawn together (iron ore and coal for a steel mill, ...)."""
     P = Placer(T, R, towns, rng, counts, future)
     P.fill_extra = 4 if future else 0
+    P.cover_pull = fixed                     # demand mode: chain resources spread into the unserved land
     for tag, pts in (reserved or {}).items():
         for i, j, lv, site in pts:           # plateau tops need a road down
             if P.approach[i, j]:
@@ -2147,7 +2281,7 @@ def place_industries(T, R, towns, counts, rng, reserved=None, future=False):
             else:
                 log(f"  {tag}: plateau site dropped - no road (grade <= 10 %) to a town")
     if counts["fishing_grounds"] > 0:        # fishing grounds among / off each karst archipelago
-        counts["fishing_grounds"] = max(counts["fishing_grounds"], len(T.archipelagos) + 1)
+        counts["fishing_grounds"] = max(counts["fishing_grounds"], len(T.archipelagos) + (0 if fixed else 1))
         for arch in T.archipelagos:
             d = edt(arch["mask"])
             if P.place("fishing_grounds", 1, near=np.where(d <= 2500, np.exp(-(d / 1500) ** 2), 0.0), quiet=True):
@@ -2262,8 +2396,48 @@ def make_room(T, picker, P, towns, counts):
                 P.corr += corr
             break
     pull_inputs(T, P)
+    if getattr(P, "cover_pull", False):
+        pull_raw(T, P)
     P.unplaced = [(t, n, why) for t, n, why in P.unplaced if len(P.placed[t]) < counts[t]]
     return towns
+
+
+def pull_raw(T, P):
+    """Demand mode: every land raw input of a processor (not only the
+    nearest of its group, e.g. an oil well beside the platforms) within
+    CHAIN_MAX[1] route cost of a processor it feeds; a farther one is moved
+    towards it when that saves >= 2 km."""
+    for tag in INDUSTRIES:
+        for i, j, _, _ in list(P.placed[tag]):
+            cost = None
+            for g in INDUSTRIES[tag]["needs"]:
+                for mtag in g:
+                    if INDUSTRIES[mtag]["water"] or INDUSTRIES[mtag]["needs"] and mtag != "livestock_farm":
+                        continue
+                    for k, (mi, mj, lv, site) in enumerate(list(P.placed[mtag])):
+                        if cost is None:
+                            cost = P.R.chain_field([(i, j)])[0]
+                        c0 = float(cost[mi, mj])
+                        if c0 <= CHAIN_MAX[1]:
+                            continue
+                        old = P.placed[mtag].pop(k)
+                        corr = [c for c in P.corr if c[0] == (mi, mj)]
+                        P.corr = [c for c in P.corr if c[0] != (mi, mj)]
+                        d = dist_to([(i, j)], T.h.shape)
+                        ok = False
+                        if P.place(mtag, 1, near=np.exp(-(d / 4000.0) ** 2), quiet=True):
+                            new = P.placed[mtag][-1][:2]
+                            c1 = float(cost[new])
+                            ok = c1 <= c0 - 2000
+                            if ok:
+                                log(f"  {mtag}: moved towards the {tag} it feeds (route cost {c0 / 1000:.1f} -> "
+                                    f"{c1 / 1000:.1f} km)")
+                            else:
+                                P.placed[mtag].pop()
+                                P.corr = [c for c in P.corr if c[0] != new]
+                        if not ok:
+                            P.placed[mtag].insert(k, old)
+                            P.corr += corr
 
 
 def pull_inputs(T, P):
@@ -2411,7 +2585,9 @@ def fill_coverage(T, P, towns):
     added = []
     consumers = {t for k, v in P.placed.items() if v or P.future for g in INDUSTRIES[k]["needs"] for t in g}
     town_goods = {"farm", "livestock_farm"}
-    usable = lambda ts: sorted((t for t in ts if t in consumers or t in town_goods), key=lambda t: len(P.placed[t]))
+    allowed = getattr(P, "fill_types", None)       # demand mode: only the needed chains' raw types
+    usable = lambda ts: sorted((t for t in ts if (t in consumers or t in town_goods)
+                                and (allowed is None or t in allowed)), key=lambda t: len(P.placed[t]))
     inds = lambda: industry_list(T, P, np.random.default_rng(0))
     for arch in T.archipelagos:
         if P.place("quarry", 1, near=arch["mask"].astype(float), quiet=True, site="island"):
@@ -2419,6 +2595,8 @@ def fill_coverage(T, P, towns):
             added.append(("quarry", c, "karst islands"))
             log(f"  karst islands ({arch['n']}): +quarry on an island at {T.xy(*c)}")
     budget = MAX_FILL + len(T.archipelagos) + (P.fill_extra if hasattr(P, "fill_extra") else 0)
+    if getattr(P, "fill_cap", None) is not None:
+        budget = P.fill_cap
 
     def region_pass(pred, cap):
         """Add hill resources to regions matching pred(x), worst first."""
@@ -2882,6 +3060,15 @@ def log_towns(T, towns):
             f"{t['note']}")
 
 
+def log_demand(need_count, chains, counts):
+    log("demand (game: industries from the towns' cargo needs; count = DEMAND_K x towns x cargoRequiredIndustries "
+        f"weight, K = {DEMAND_K}, a shared type counted once):")
+    for c, n in sorted(need_count.items(), key=lambda kv: -kv[1]):
+        log(f"  {c:<11} {n:>2} towns -> " + ", ".join(f"{t} {v:.2f}" for t, v in chains[c]))
+    log("  industries: " + ", ".join(f"{t} {v}" for t, v in counts.items() if v)
+        + f" = {sum(counts.values())}")
+
+
 def log_names(industries):
     log("\nindustry names: the game names industries itself (\"<name-list town> <type>\"); the import has no "
         "name field. Suggested names after the nearest town, to rename them in the industry window:")
@@ -2914,8 +3101,10 @@ def main():
     ap.add_argument("--economy", choices=sorted(ECONOMY_HIDDEN), default="all",
                     help="economy of the editor map: town needs use only cargo it knows (default all: the "
                          "editor map is created with All industries; 'tropic' drops beverages/books/cement needs)")
-    ap.add_argument("--industries", choices=("raw", "starter", "all"), default="raw",
-                    help="which industries to place (default raw: the primary resources only - farms, "
+    ap.add_argument("--industries", choices=("demand", "raw", "starter", "all"), default="demand",
+                    help="which industries to place (default demand: as the game does - the chains of the "
+                         "towns' starting needs, in the game's counts, nothing else. raw: the primary "
+                         "resources only - farms, "
                          "plantations, forests, mines, quarry, clay/sand pits, oil, fishing, sand dredger; the "
                          "game spawns the processors during play. starter: raw + saw mill, refinery, brickworks, "
                          "cement plant (the tier-0 processors). all: every chain, the full placement)")
@@ -2924,9 +3113,9 @@ def main():
     ap.add_argument("--debug", action="store_true", help="draw all candidate town sites")
     args = ap.parse_args()
     mode = "all" if args.all_industries else args.industries
-    keep = set(INDUSTRIES) if mode == "all" else set(RAW if mode == "raw" else STARTER)
+    keep = set(INDUSTRIES) if mode in ("all", "demand") else set(RAW if mode == "raw" else STARTER)
     counts = {k: (v["count"] if k in keep else 0) for k, v in INDUSTRIES.items()}
-    counts.update(SET_COUNTS[mode])
+    counts.update(SET_COUNTS.get(mode, {}))
     for it in args.count:
         k, v = it.split("=", 1)
         if k not in INDUSTRIES:
@@ -2969,7 +3158,7 @@ def main():
     n_towns = args.towns if args.towns is not None else int(TOWN["share"] * int(TOWN["density"] * T.km2))
     log(f"  towns: {n_towns}" + ("" if args.towns is not None else
                                  f" (game default for {T.km2:.0f} km^2: floor(0.4 * floor(0.2 * km^2)))"))
-    reserved = reserve_plateaus(T, counts, rng)
+    reserved = reserve_plateaus(T, counts, rng) if mode != "demand" else {}
     sites = find_sites(T, R, rng)
     kinds = {}
     for s in sites:
@@ -2984,9 +3173,19 @@ def main():
     towns, names = make_towns(T, picker.chosen, rng)
     log(f"towns: {n_geo} at geographic sites + {len(towns) - n_geo} small towns on land still free (gap fill); "
         f"{nn_stats(towns)}  [{time.time() - T0:.1f} s]")
+    if mode == "demand":
+        need_count = demand_needs(T, towns, rng, args.economy)
+        counts, chains = demand_counts(need_count, args.economy)
+        for k in args.count:
+            counts[k.split("=")[0]] = int(k.split("=")[1])
+        log_demand(need_count, chains, counts)
+        reserved = reserve_plateaus(T, counts, rng, towns)
     log(f"industries: {mode} set - " + ", ".join(f"{k} {v}" for k, v in counts.items() if v)
-        + ("" if mode == "all" else "; processors are left to the game's spawning"))
-    P = place_industries(T, R, towns, counts, rng, reserved, future=mode != "all")
+        + ("" if mode in ("all", "demand") else "; processors are left to the game's spawning"))
+    P = place_industries(T, R, towns, counts, rng, reserved, future=mode not in ("all", "demand"),
+                         fixed=mode == "demand")
+    if mode == "demand":                 # nothing beyond the game's counts
+        P.fill_cap = 0
     towns = make_room(T, picker, P, towns, counts)
     picker.report(n_towns)
     edges, res = picker.result()
@@ -3010,8 +3209,9 @@ def main():
         if tag in have:
             return supply(t, tag)
         return max(supply(t, k) for g in INDUSTRIES[tag]["needs"] for k in g if k in have)  # inputs of a future plant
-    need_count = town_needs(towns, have, rng, args.economy, supply_or_inputs,
-                            None if mode == "all" else (lambda tag: can_spawn(tag, have)), mode == "all")
+    if mode != "demand":
+        need_count = town_needs(towns, have, rng, args.economy, supply_or_inputs,
+                                None if mode == "all" else (lambda tag: can_spawn(tag, have)), mode == "all")
     waiting = sorted({TOWN_CARGOS[c][2] for t in towns for c in t["needs"].values() if TOWN_CARGOS[c][2] not in have})
     log("town needs at the start (game: 1 commercial + 1 industrial each, tier 0"
         + (", tier 1 allowed for cities" if mode == "all" else "") + "): "
@@ -3034,7 +3234,7 @@ def main():
              f"{COVER_R / 1000:.1f} km of a town or industry")
     render(T, towns, industries, png, title, edges, res, links, cov, sites if args.debug else ())
 
-    rows, errors, warns = validate(T, towns, industries, res, P.approach, spawn_ok=mode != "all")
+    rows, errors, warns = validate(T, towns, industries, res, P.approach, spawn_ok=mode not in ("all", "demand"))
     summary(rows, towns, industries)
     n_want = sum(v for v in counts.values())
     log(f"\nplaced {len(towns)}/{n_towns} towns, {len(industries)} industries ({n_want} wanted + "
