@@ -11,7 +11,7 @@ from scipy import ndimage
 from . import xp
 from .common import PX_FINE, UPSAMPLE, log
 from .evolve import evolve
-from .kernels import priority_flood, flow_routing, valley_fill, diffuse, hydraulic
+from .kernels import priority_flood, flow_routing, valley_fill, diffuse, hydraulic, slope_limit
 from .landforms import danxia, karst_islands, tower_karst
 from .layout import make_layout
 from .noise import white_noise, shape_noise, smoothstep, brush
@@ -275,6 +275,14 @@ def generate(args, P):
     h = land_floor(h, ocean)
     h, n_wet = carve_rivers(h, ocean, rivers, rng, P)
     h = finish_water(h, ocean)
+    # no face steeper than max_slope_deg (the game's terrain textures are
+    # projected from above and stretch on steep faces): cliff tops and
+    # tower shoulders are trimmed, never raised
+    s_max = np.full(h.shape, math.tan(math.radians(P["max_slope_deg"])), np.float32)
+    h = np.ascontiguousarray(h, dtype=np.float64)
+    slope_limit(h, np.zeros(h.shape, np.bool_), s_max, PX_FINE)
+    del s_max
+    h = xp.host(fill_isolated_water(h, ocean))
     n_wet = int(((h < 0) & ~ocean).sum())
     log(f"water: rivers {n_wet * PX_FINE ** 2 / 1e6:.2f} km^2 of open water inland")
 

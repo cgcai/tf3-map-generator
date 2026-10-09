@@ -331,6 +331,20 @@ Previews in `docs/iterations/`.
   wide flat-plain detours cut; Danxia as tilted blocks (the caprock version
   read as thin winding cliff lines). Shortlist 37/41/29/19/11 all clean.
 
+- **v10** (first in-game test at Very Large, seed 17): steep faces stretch
+  the game's top-projected terrain textures (a 76 deg karst wall looked
+  smeared): a final 55 deg slope cap (`max_slope_deg`), karst walls 58 deg
+  and broader towers (height/radius 0.95-1.4), Danxia cliffs 52 deg.
+  Karst towers stayed as tall as the hill summits beside the plain (real
+  towers rise 50-200 m and stand well below the ranges): heights 40-200 m
+  (median 85) and at most 0.65 of the surrounding hill relief. Above the
+  water's head a river went on as a flat, rock-walled dry trench with a
+  round end; now a creek whose bed climbs to the floodplain over 1 km,
+  narrowing, with 0.35 side slopes. Bend asymmetry smoothed (it hatched
+  narrow channels). Towns keep 700 m from river heads (Mianhu grew over
+  one). River-bank sand confirmed as the engine's: a rock strip where our
+  banks are steep, then 30-55 m of sand.
+
 ## Next steps
 
 1. In game (v9, seed 37): river banks (rock vs sand), navigability of the 1.3-2.4 m

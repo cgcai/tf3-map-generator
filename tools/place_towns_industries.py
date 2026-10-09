@@ -207,7 +207,8 @@ TOWN = dict(r_fp=500.0,        # town footprint radius (m); 4 m check within it:
             min_spacing=1800.0,  # ... relaxed to this when short of sites, never less
             h_max=150.0,       # no towns above this (m) ...
             h_up=260.0,        # ... except basin and pass-gateway towns
-            shore=120.0,       # town centre at least this far from water (m)
+            shore=120.0,       # town centre at least this far from water (m) ...
+            head=700.0,        # ... and from the head of a river (no town astride its creek)
             edge=1000.0,       # ... and from the map edge (m)
             village=dict(r_fp=250.0, rough=0.5, dry=0.9, slope=0.09, h_max=700.0, spacing=1500.0, size=0.6),
                                # small villages on upper-course valley floors and mountain shelves
@@ -670,6 +671,17 @@ class Terrain:
         self.d_sea, self.d_river, self.d_water = edt(self.sea), edt(self.river), edt(wet)
         self.d_land = edt(~wet)                                      # for water cells: to the shore
         self.d_mouth = edt(self.river & ndimage.binary_dilation(self.sea, iterations=2))
+        # river heads (where the water ends inland; a creek valley goes on
+        # above): per river, its water cell farthest from the sea
+        lab, nl = ndimage.label(self.river, structure=np.ones((3, 3)))
+        heads = []
+        if nl:
+            sz = np.bincount(lab.ravel(), minlength=nl + 1)
+            for k, c in enumerate(ndimage.maximum_position(self.d_sea, lab, np.arange(1, nl + 1)), 1):
+                if sz[k] * DX * DX >= 0.05e6:
+                    heads.append(c)
+        self.heads = heads
+        self.d_head = dist_to(heads, wet.shape)
         self.harbours = [self.cell(x, y) for x, y in settings.get("deep_harbours_xy_m", [])]
         self.d_harbour = dist_to(self.harbours, wet.shape)
         i = np.arange(nc)
@@ -979,6 +991,8 @@ def site_check(T, x, y, kind, site=""):
             bad.append(f"footprint rough {st['rough']:.2f}, dry {st['dry']:.2f}, slope {st['slope']:.3f}")
         if not st["main"]:
             bad.append("not road-connected to the mainland")
+        if T.d_head[T.cell(x, y)] < TOWN["head"] - DX:
+            bad.append(f"only {T.d_head[T.cell(x, y)]:.0f} m from the head of a river")
         return st, bad
     spec = INDUSTRIES[kind]
     if spec["water"]:
@@ -1167,7 +1181,7 @@ def town_mask(T, h_max, edge=None, shore=None, loose=False):
     ms = T.dry_slope(TOWN["r_fp"])
     r_max, d_min, s_max = TOWN["loose"] if loose else (TOWN["rough"], TOWN["dry"], TOWN["slope"])
     return (T.land & T.main & (T.slope < TOWN["flat_s"] + 0.01 * loose) & (rough <= r_max) & (dry >= d_min)
-            & (ms < s_max) & (T.d_water >= (shore or TOWN["shore"])) & (T.h < h_max)
+            & (ms < s_max) & (T.d_water >= (shore or TOWN["shore"])) & (T.h < h_max) & (T.d_head >= TOWN["head"])
             & (T.d_edge >= (edge or TOWN["edge"])) & (T.zone != RANGE) & (T.zone != MESA))
 
 
@@ -1528,6 +1542,7 @@ class TownPicker:
         rough, dry, ms = T.disk("rough4", r), T.disk("land", r), T.dry_slope(r)
         ok = (T.land & T.main & ((T.zone == HILLS) | (T.zone == RANGE)) & (T.h < V["h_max"]) & (T.h > 15)
               & (rough <= V["rough"]) & (dry >= V["dry"]) & (ms < V["slope"]) & (T.d_water >= 150)
+              & (T.d_head >= TOWN["head"])
               & (T.d_edge >= 600) & (T.zone != MESA))
         if off is not None:
             ok &= off >= gap

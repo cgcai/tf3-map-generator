@@ -13,7 +13,7 @@ from .kernels import main_donor
 from .noise import smoothstep
 
 SEA_RUN = 300.0     # the centreline starts this far (m) out to sea from the coarse mouth ...
-HEAD_RUN = 400.0    # ... and ends this far past the head of the wet reach
+HEAD_RUN = 1000.0   # ... and ends this far past the head of the wet reach (the creek above it)
 BED_P = 1.6         # underwater bank shape: depth ~ 1 - t^BED_P from the core edge to the water line
 BANK_EXT = 40.0     # the cut continues this far (m) past the bank top, still rising
 
@@ -127,11 +127,14 @@ def _cross_section(s, width, L_w, P, d0=None):
     (m), half water width (m), bank slope at the water line (m/m) and the
     reach of the bank top from the centre line (m). The bed is deepest at
     the mouth (river_depth), shallows linearly to river_depth_head at the
-    head of the wet reach, ends there over a short taper and then rises to
-    the floodplain (a dry creek bed). The bank top is the graded floodplain,
-    which rises upstream; the banks steepen upstream from
-    river_bank_slope_lo to _hi, so the river runs between low sandy banks
-    on the delta and between high steep ones in its upper course."""
+    head of the wet reach and ends there over a short taper. The bank top
+    is the graded floodplain, which rises upstream; the banks steepen
+    upstream from river_bank_slope_lo to _hi, so the river runs between low
+    sandy banks on the delta and between high steep ones in its upper
+    course. Above the water the channel goes on as a creek: its bed climbs
+    (concave) to the floodplain over HEAD_RUN, it narrows to
+    a few metres and its sides ease to river_creek_slope, a small V-shaped
+    valley rather than a dry trench."""
     d0 = P.get("river_depth", 5.0) if d0 is None else d0
     d1 = min(P.get("river_depth_head", 1.5), d0)
     tp = P.get("river_head_taper", 300.0)
@@ -139,10 +142,17 @@ def _cross_section(s, width, L_w, P, d0=None):
     bank = fp_profile(s, L_w, P)
     wet = smoothstep(L_w + 0.25 * tp, L_w - 0.75 * tp, s)
     bed = 0.6 - (depth + 0.6) * wet
-    bed = bed + (bank - 0.3 - bed) * smoothstep(L_w + 0.25 * tp, max(L_w + HEAD_RUN, L_w + 0.25 * tp + 50.0), s)
+    # the creek above the water: incision below the floodplain shrinking
+    # from the full bank height to 1 m
+    u = np.clip((s - L_w) / HEAD_RUN, 0.0, 1.0)
+    inc0 = float(fp_profile(np.array([L_w]), L_w, P)[0]) - 0.6
+    creek = bank - inc0 * (1.0 - u) ** 1.5
+    bed = np.where(s > L_w, np.maximum(bed, creek), bed)
     lo, hi = P["river_bank_slope_lo"], P["river_bank_slope_hi"]
     S = lo + (hi - lo) * smoothstep(0.1 * L_w, 0.9 * L_w, s)
-    hw = 0.5 * width
+    v = smoothstep(L_w, L_w + 300.0, s)
+    S = S + (P.get("river_creek_slope", 0.35) - S) * v
+    hw = 0.5 * width * (1.0 - 0.65 * smoothstep(L_w, L_w + 400.0, s))
     reach = hw + 2.0 * np.maximum(bank - np.maximum(bed, 0.0), 0.0) / S
     return bed, bank, hw, S, reach
 
@@ -537,10 +547,11 @@ def carve_rivers(h, ocean, rivers, rng, P):
         # bends: curvature vector (towards the inside) and tightness
         # (width / radius); the outer bank is cut steep, the inner one is a
         # gentle point bar
-        sg = max(2.0, 0.5 * float(np.median(width)) / PX_FINE)
+        sg = max(6.0, 1.5 * float(np.median(width)) / PX_FINE)        # bends, not wiggles
         sy, sx = ndimage.gaussian_filter1d(y, sg, mode='nearest'), ndimage.gaussian_filter1d(x, sg, mode='nearest')
         c2y, c2x = np.gradient(np.gradient(sy)), np.gradient(np.gradient(sx))
-        tight = np.clip(P.get("river_bend_k", 1.2) * width / PX_FINE * np.hypot(c2y, c2x), 0.0, 1.0)
+        tight = np.clip(P.get("river_bend_k", 1.2) * width / PX_FINE * np.hypot(c2y, c2x) - 0.1, 0.0, 1.0)
+        tight = ndimage.gaussian_filter1d(tight, sg, mode='nearest')
         attr.append(np.column_stack((bed, bank, hw, S, y, x, c2y, c2x, tight)))
         rid.append(np.full(len(s), i))
         mouths.append((cy, cx, min(float(width[0]), P.get("funnel_w_max", 90.0))))

@@ -120,17 +120,19 @@ _NT = 256         # samples of the per-tower outline table (360 deg)
 # Parameters, read as P.get(name, default) so params.py needs no entry.
 KARST_DEFAULTS = {
     # tower population
-    "karst_h_min": 60.0,          # tower height above the plain (m), truncated log-normal
-    "karst_h_max": 250.0,
-    "karst_h_med": 105.0,
+    "karst_h_min": 40.0,          # tower height above the plain (m), truncated log-normal
+    "karst_h_max": 200.0,         # (Guilin-Yangshuo: mostly 50-200 m; Ha Long islands 50-100 m, max ~200)
+    "karst_h_med": 85.0,
+    "karst_rel_cap": 0.65,        # and at most this share of the relief of the hills around the plain ...
+    "karst_rel_win": 2500.0,      # ... within this distance (m): towers stay below the hill summits
     "karst_h_sigma": 0.42,
     "karst_r_min": 50.0,          # base radius (m) = height / aspect, clipped to [r_min, r_max]
-    "karst_r_max": 200.0,
-    "karst_aspect_min": 1.3,      # height / radius of isolated towers (cluster peaks x0.85)
-    "karst_aspect_max": 2.5,
+    "karst_r_max": 260.0,
+    "karst_aspect_min": 0.95,     # height / radius of isolated towers (cluster peaks x0.85); kept
+    "karst_aspect_max": 1.4,      # under the max_slope_deg cap, or the towers are cut into cones
     "karst_cluster_h": 0.1,       # cluster peaks are up to this much taller
     # tower shape
-    "karst_wall_deg": 76.0,       # steepest wall (lower part of the towers)
+    "karst_wall_deg": 58.0,       # steepest wall (lower part of the towers; textures stretch on steeper)
     "karst_dome_p": 2.3,          # isolated towers: H (1 - rho^p)^(1/q), haystack: round top, steep walls
     "karst_dome_q": 2.0,
     "karst_cone_p": 2.0,          # cluster peaks: rounded cones (p >= 2: no cusp at the summit)
@@ -621,6 +623,15 @@ def tower_karst(h, zone, ocean, rivers_mask, dx, rng, P, info=None):
     H = _heights(n, rng, P)
     H *= np.exp(0.18 * _sample(_noise(hc.shape, rng, 1500.0 / cs, 300.0 / cs), f, ys, xs))
     H = np.clip(H * (1.0 + g("karst_cluster_h") * c), g("karst_h_min"), g("karst_h_max"))
+    # towers stay lower than the hill country around the plain (in Guilin
+    # the ranges round the basin rise far above the towers)
+    hill = np.where((zc < 0.25) & ~oc, hc, -np.inf)
+    wr = max(3, int(round(g("karst_rel_win") / cs)) | 1)
+    ref = ndimage.maximum_filter(hill, size=wr, mode='nearest')
+    ref = np.where(np.isfinite(ref), ref, low + g("karst_h_max") / g("karst_rel_cap"))
+    ref = ndimage.gaussian_filter(ref, 0.25 * wr, mode='nearest')
+    cap = np.maximum(g("karst_h_min"), g("karst_rel_cap") * (ref - low))
+    H = np.minimum(H, _sample(cap, f, ys, xs))
     asp = rng.uniform(g("karst_aspect_min"), g("karst_aspect_max"), n) * (1.0 - 0.15 * c)
     R = np.clip(H / asp, g("karst_r_min"), r_max)
     apron = np.full(n, g("karst_apron_h"))

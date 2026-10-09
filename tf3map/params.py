@@ -31,7 +31,9 @@ PARAMS = {
     "danxia_low_keep": 0.35,   # share of the relief kept between blocks
     "danxia_top": 0.3,     # mesa-top relief kept, as a share of the hill relief
     "danxia_cap": 0.2,     # cap level above the local mean height, in local relief units
-    "plateau_cliff_deg": 62.0,  # threshold slope of the red-bed cliffs
+    "plateau_cliff_deg": 52.0,  # threshold slope of the red-bed cliffs
+    "max_slope_deg": 55.0, # nothing steeper anywhere: the game projects terrain textures from above,
+                           # so steep faces stretch (1/cos: 1.7x at 55 deg, 4x at 76 deg)
     "plain_grad": 1.5e-3,  # initial slope of the coastal plain (m/m)
     # landscape evolution
     "k": 2.0e-5,           # stream-power erodibility (1/yr for m = 0.5)
@@ -103,6 +105,7 @@ PARAMS = {
     "river_bank_slope_lo": 0.4,  # bank slope at the water line on the delta ...
     "river_bank_slope_hi": 1.0,  # ... steepening to this at the head (rock above ~0.55 in game)
     "river_bend_asym": 0.7,      # cut banks steeper / point bars gentler by up to exp(this)
+    "river_creek_slope": 0.35,   # side slope of the creek valley above the water's head
     "river_break_gap": 200.0,    # near the mouth a channel this close to the sea breaks through (m)
     "funnel_w_max": 90.0,        # mouth funnel closing uses at most this width (m)
     # alluvial valley floors
