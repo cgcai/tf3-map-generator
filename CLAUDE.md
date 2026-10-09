@@ -344,6 +344,15 @@ Previews in `docs/iterations/`.
   narrow channels). Towns keep 700 m from river heads (Mianhu grew over
   one). River-bank sand confirmed as the engine's: a rock strip where our
   banks are steep, then 30-55 m of sand.
+  The map read flat in game except the range. The shipped maps' 1 km
+  relief (median): Emerald Shores 174 m, Northern Gates 277, Redrock Bends
+  138; ours 123 (and their rivers are ~17 m deep, so the game's designers
+  exaggerate vertically). Height above the drainage network (HAND, A >=
+  0.5 km^2) is now raised x1.7 in the hills and x1.15 in the range after
+  the coarse evolution (valley floors, corridors, delta and plains stay):
+  seed 17 median 1 km relief 196 m, max 1510 m, <3% 30% of land, >40% 44%;
+  s_c_fine 42 deg. The slope cap also trims ridge/cliff corners (a 55 deg
+  rise in x and y at once is a 63 deg face): nothing over 58 deg.
 
 ## Next steps
 

@@ -11,7 +11,7 @@ from scipy import ndimage
 from . import xp
 from .common import PX_FINE, UPSAMPLE, log
 from .evolve import evolve
-from .kernels import priority_flood, flow_routing, valley_fill, diffuse, hydraulic, slope_limit
+from .kernels import priority_flood, flow_routing, valley_fill, diffuse, hydraulic, slope_limit, hand
 from .landforms import danxia, karst_islands, tower_karst
 from .layout import make_layout
 from .noise import white_noise, shape_noise, smoothstep, brush
@@ -164,6 +164,17 @@ def generate(args, P):
     hc, A, rcv, order = evolve(hc, ocean_c, U2, K, zones["kd"], P["G"], s_c, dxc, n2, P["dt"], P["a_c"],
                                pinned=pinned | delta_c, label="after the rise")
     hc[ocean_c] = np.minimum(bathy, -0.5)
+    # 5a. relief above the drainage network is raised (hills x relief_k_hill,
+    # ranges x relief_k_mtn): in game a hill reads by its height next to
+    # houses and trees, and the shipped maps have ~1.5x the hill relief the
+    # evolution gives; valley floors, river corridors, the delta and the
+    # plains stay where they are
+    if P["relief_k_hill"] != 1.0 or P["relief_k_mtn"] != 1.0:
+        hd = hand(hc.ravel(), order, rcv, A.ravel(), P["relief_a_ch"]).reshape(hc.shape)
+        kk = 1.0 + (P["relief_k_hill"] - 1.0) * (1.0 - zones["mtn"]) + (P["relief_k_mtn"] - 1.0) * zones["mtn"]
+        kk = np.where(ocean_c | pinned | delta_c, 1.0, kk)
+        hc = hc + (kk - 1.0) * np.maximum(hd, 0.0)
+        log(f"relief raised above the drainage: max {hc.max():.0f} m")
     if args.debug:
         Image.fromarray(colorize(hc, dxc)).save(f"{args.out}_dbg1_evolved.png")
 
@@ -278,10 +289,23 @@ def generate(args, P):
     # no face steeper than max_slope_deg (the game's terrain textures are
     # projected from above and stretch on steep faces): cliff tops and
     # tower shoulders are trimmed, never raised
-    s_max = np.full(h.shape, math.tan(math.radians(P["max_slope_deg"])), np.float32)
+    s_cap = math.tan(math.radians(P["max_slope_deg"]))
+    s_max = np.full(h.shape, s_cap, np.float32)
+    free = np.zeros(h.shape, np.bool_)
     h = np.ascontiguousarray(h, dtype=np.float64)
-    slope_limit(h, np.zeros(h.shape, np.bool_), s_max, PX_FINE)
-    del s_max
+    for _ in range(4):
+        slope_limit(h, free, s_max, PX_FINE)
+        # the chamfer bounds each neighbour step; a ridge or cliff corner
+        # rising at the cap in x and y at once still makes a steeper face:
+        # trim those corners (lower only) and clamp again
+        gy, gx = np.gradient(h, PX_FINE)
+        bad = np.hypot(gx, gy) > 1.02 * s_cap
+        del gy, gx
+        if bad.mean() < 2e-4:
+            break
+        bad = ndimage.binary_dilation(bad)
+        h[bad] = np.minimum(h[bad], ndimage.uniform_filter(h, 3)[bad])
+    del s_max, free
     h = xp.host(fill_isolated_water(h, ocean))
     n_wet = int(((h < 0) & ~ocean).sum())
     log(f"water: rivers {n_wet * PX_FINE ** 2 / 1e6:.2f} km^2 of open water inland")

@@ -177,6 +177,23 @@ def erode_deposit(h, fixed, order, rcv, dr, A, K, U, G, dt, m, a_c, cell_area, n
             h[c] = ((h0[c] + U[c] * dt) * (1.0 + gs) + dep + F * h[r]) / (1.0 + F + gs)
 
 @njit(cache=True)
+def hand(h, order, rcv, A, a_ch):
+    """Height above the nearest drainage: each cell's height minus that of
+    the first cell downstream (itself included) draining at least a_ch
+    (m^2), or of the outlet. order: receivers first (priority_flood)."""
+    n = h.size
+    base = np.empty(n)
+    for j in range(n):
+        c = order[j]
+        r = rcv[c]
+        if r == c or A[c] >= a_ch:
+            base[c] = h[c]
+        else:
+            base[c] = base[r]
+    return h - base
+
+
+@njit(cache=True)
 def slope_limit(h, fixed, s_c, dx):
     """Threshold hillslopes: h(x) <= h(y) + s_c * |x - y| for all y, i.e. no
     slope steeper than s_c (m/m) in any direction. Material above that fails

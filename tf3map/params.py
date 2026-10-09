@@ -19,6 +19,9 @@ PARAMS = {
     "u_mtn": 5.0e-3,       # added at the crest of the ranges
     "range_aniso": 3.2,    # ranges are this many times longer than wide
     "saddle_depth": 0.6,   # share of range uplift missing at saddles/passes
+    "relief_k_hill": 1.7,  # height above the drainage network (A >= relief_a_ch) times this in the hills ...
+    "relief_k_mtn": 1.15,  # ... and this in the range (the shipped maps: 1 km relief median 140-280 m)
+    "relief_a_ch": 0.5e6,
     "danxia_cliff": 110.0, # height of the caprock cliffs (m)
     "danxia_blocks": 1,    # 1: blocky mesas split by joint gorges; 0: caprock transfer (v5-v8)
     "danxia_frac": 0.45,   # blocks: footprint threshold on the relative smoothed hill mass ...
@@ -48,7 +51,7 @@ PARAMS = {
     # fine incision at 4 m (gullies and small valleys)
     "k_fine": 5.0e-4,
     "kd_fine": 0.008,
-    "s_c_fine_deg": 38.0,
+    "s_c_fine_deg": 42.0,
     "dt_fine": 3000.0,
     "steps_fine": 6,
     "G_fine": 0.0,         # no deposition at 4 m: on flats it piles up along straight D8 paths
