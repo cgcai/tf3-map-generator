@@ -12,6 +12,7 @@ PARAMS = {
     "mtn_across": 0.88, "mtn_ra": 0.24, "mtn_rl": 0.30,
     "karst_across": 0.45, "karst_ra": 0.15, "karst_rl": 0.19,
     "danxia_across": 0.62, "danxia_ra": 0.10, "danxia_rl": 0.13,
+    "karst_isl_reach": 2500.0,  # karst islands up to this far offshore (m); tuning in landforms.KARST_DEFAULTS
     "basin_amp": 0.35,     # how strongly hill massifs/basins break up the inland trend
     "u_low": 1.0e-5,       # uplift (m/yr) of the lowland basins
     "u_hill": 2.0e-4,

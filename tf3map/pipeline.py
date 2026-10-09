@@ -11,7 +11,7 @@ from scipy import ndimage
 from .common import PX_FINE, UPSAMPLE, log
 from .evolve import evolve
 from .kernels import priority_flood, flow_routing, valley_fill, diffuse, hydraulic
-from .landforms import danxia
+from .landforms import danxia, karst_islands, tower_karst
 from .layout import make_layout
 from .noise import spectral_noise, smoothstep, brush
 from .params import PARAMS
@@ -179,9 +179,33 @@ def generate(args, P):
     if args.debug:
         dbg_crop(h, ocean, f"{args.out}_dbg3_eroded")
 
+    # 8b. tower karst (Guilin / Li River) on the karst plain, clear of the
+    # river corridors
+    gi = np.linspace(0, nc - 1, n)
+    yy, xx = np.meshgrid(gi, gi, indexing='ij')
+    karst_f = np.clip(ndimage.map_coordinates(zones["karst"], [yy, xx], order=1, mode='nearest'), 0.0, 1.0)
+    corridor_f = ndimage.map_coordinates(pinned.astype(np.float32), [yy, xx], order=0, mode='nearest') > 0.5
+    # karst islands (Ha Long Bay): the sea off the karst province's stretch
+    # of coast, away from the shore
+    d_off = ndimage.distance_transform_edt(ocean_c) * dxc
+    isl_c = (ocean_c & (np.abs(zones["along"] - zones["karst_along"]) < P["karst_rl"])
+             & (d_off > 150.0) & (d_off < P["karst_isl_reach"])).astype(np.float32)
+    isl_f = np.clip(ndimage.map_coordinates(ndimage.gaussian_filter(isl_c, 3.0), [yy, xx], order=1,
+                                            mode='nearest'), 0.0, 1.0)
+    del yy, xx
+    if karst_f.max() > 0.5:
+        h = tower_karst(h, karst_f, ocean, corridor_f, PX_FINE, rng, P)
+        log(f"tower karst: {(karst_f > 0.5).mean() * 100:.0f}% of the map")
+    if args.debug:
+        dbg_crop(h, ocean, f"{args.out}_dbg4_karst")
+
     # 5. water
     h, harbours = seabed(h, ocean, rivers, PX_FINE, P)
     log(f"sea floor: {len(harbours)} natural deep-water harbour(s)")
+    if isl_f.max() > 0.5:
+        h = karst_islands(h, isl_f, ocean, PX_FINE, rng, P)
+        ocean &= h < 0
+        log("karst islands")
     d_land = ndimage.distance_transform_edt(~ocean) * PX_FINE
     floor = np.minimum(0.3 + 0.002 * d_land, 0.8)
     h = np.where(ocean, h, np.maximum(h, floor))
@@ -222,7 +246,7 @@ def generate(args, P):
     }
     with open(f"{args.out}_settings.json", "w") as f:
         json.dump(stats, f, indent=2)
-    b, layers = biome_maps(h, ocean, mtn_f, plat_f, PX_FINE, P)
+    b, layers = biome_maps(h, ocean, mtn_f, np.maximum(plat_f, karst_f), PX_FINE, P)
     write_biomes(args.out, b, layers)
     stats["biome_share"] = {str(i): round(float((b == i).mean()), 3) for i in range(5)}
     with open(f"{args.out}_settings.json", "w") as f:

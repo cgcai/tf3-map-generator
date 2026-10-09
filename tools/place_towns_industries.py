@@ -10,6 +10,7 @@ Usage
          [--towns 20] [--seed 1] [--out PREFIX] [--count farm=4 steel_mill=1 ...]
 
 Inputs   MAP_heightmap.png (16-bit, any 4k+1 size) and MAP_settings.json
+         (import Min/Max; optional deep_harbours_xy_m, kept free of industries)
 Outputs  PREFIX_towns_industries.lua  (default PREFIX = MAP)
          PREFIX_placement.png         shaded map with towns and industries
 
@@ -17,13 +18,17 @@ Coordinates: x = col*4 - half, y = half - row*4, half = (N-1)*4/2, metres
 from the map centre, +y = north (top of the image). Water is h < 0 m.
 
 Terrain analysis runs on a 16 m grid: slope (mean 4 m slope per cell), sea
-vs river water (opening by width), distances to sea, river, water, land and
-big flats, flat/rough share and mean slope over footprint disks, local
-relief, relative sea depth, and the road-connected mainland (water gaps up
-to 250 m can be bridged). Each industry type has a terrain rule (an
-archetype: paddy, pasture, hill forest, hill pad, processing plant, ...);
-its score is then weighted by distance to its input industries, to towns,
-and by smooth seeded noise. Placement is greedy with hard spacing.
+vs river water (opening by width), distances to sea, river, river mouths,
+deep harbours, water, land and big flats, flat/rough/dry share and mean
+slope over footprint disks, local relief, relative sea depth (rank), the
+road-connected mainland (water gaps up to 250 m can be bridged) and
+plateau tops (flat ground clearly above the surrounding lowland, with a
+way down). Each industry type has a terrain rule (paddy, pasture, hill
+forest, hill pad, processing plant, ...) with relax levels 0-3 for hilly
+or shallow-coast maps; its score is weighted by distance to its input
+industries, to towns, and by smooth seeded noise. Placement is greedy with
+hard spacing, and every pick must pass the same 4 m site check that the
+final validation runs, so selection and validation agree.
 """
 import argparse
 import json
@@ -59,6 +64,7 @@ def ind(rule, count=0, needs=(), near=(), town="any", spacing=3000.0, label="", 
 #   town     near (~1.5 km), big (near the larger towns), any, far
 #   spacing  minimum distance between two of the type (m)
 #   water    onWater; clear = open water needed around the site (m)
+#   plateau  may take a plateau top (PLATEAU) for one of its sites
 #   wet / inland  rule options (draw to water / to the interior)
 INDUSTRIES = {
     # raw, lowland and hills
@@ -66,13 +72,16 @@ INDUSTRIES = {
     "cotton_farm": ind("lowland_field", 1, town="far", label="cotton", colour=(245, 245, 235)),
     "livestock_farm": ind("pasture", 1, needs=[("farm",)], label="livestock", colour=(240, 150, 70)),
     "rubber_farm": ind("plantation", 0, town="far", label="rubber", colour=(130, 210, 90)),
-    "forest": ind("hill_forest", 2, town="far", spacing=4000.0, label="forest", colour=(20, 100, 35)),
-    "quarry": ind("hill_pad", 1, town="far", label="quarry", colour=(175, 175, 175)),
+    "quarry": ind("hill_pad", 1, town="far", plateau=True, label="quarry", colour=(175, 175, 175)),
+    "oil_well": ind("hill_pad", 0, town="far", plateau=True, label="oil well", colour=(70, 70, 70)),
+    "coal_mine": ind("hill_pad", 0, town="far", inland=1.0, plateau=True, label="coal mine",
+                     colour=(25, 25, 25)),
+    "iron_ore_mine": ind("hill_pad", 0, town="far", inland=1.0, plateau=True, label="iron mine",
+                         colour=(175, 85, 60)),
+    "forest": ind("hill_forest", 2, town="far", spacing=4000.0, plateau=True, label="forest",
+                  colour=(20, 100, 35)),
     "clay_pit": ind("lowland_field", 1, town="near", wet=1.0, label="clay pit", colour=(200, 120, 80)),
     "sand_pit": ind("lowland_field", 0, town="far", wet=0.5, label="sand pit", colour=(230, 205, 150)),
-    "oil_well": ind("hill_pad", 0, town="far", label="oil well", colour=(70, 70, 70)),
-    "coal_mine": ind("hill_pad", 0, town="far", inland=1.0, label="coal mine", colour=(25, 25, 25)),
-    "iron_ore_mine": ind("hill_pad", 0, town="far", inland=1.0, label="iron mine", colour=(175, 85, 60)),
     # raw, on water
     "fishing_grounds": ind("fishing", 2, town="near", spacing=3500.0, water=True, clear=350.0,
                            label="fishing", colour=(80, 220, 240)),
@@ -142,26 +151,41 @@ NAMES = ["Haifeng", "Lufeng", "Huilai", "Raoping", "Chenghai", "Nan'ao", "Zhangp
          "Fengshun", "Pinghe", "Hua'an", "Changtai", "Tong'an", "Nan'an", "Anxi", "Xianyou", "Fuqing",
          "Changle", "Sanrao", "Anbu", "Jinzao", "Queshi", "Mianhu", "Shaxi", "Xiashan", "Guanbu"]
 
-TOWN = dict(r_fp=500.0,        # town footprint radius (m): within it at most
-            rough=0.30,        # ... this share of rough land (slope >= flat_s)
+TOWN = dict(r_fp=500.0,        # town footprint radius (m); 4 m check within it:
+            rough=0.30,        # ... at most this share rough (dry, slope >= flat_s)
             flat_s=0.04,
-            dry=0.55,          # ... and at least this share dry (coastal towns ok)
+            dry=0.55,          # ... at least this share dry (coastal towns ok)
+            slope=0.05,        # ... mean slope of the dry part below this
             spacing=2000.0,    # minimum distance between town centres (m)
             repel=4500.0,      # soft repulsion range, spreads towns over the map
-            h_max=150.0,       # no towns above this (m)
+            h_max=150.0,       # no towns above this (m; relaxed on hilly maps)
             shore=120.0,       # town centre at least this far from water (m)
             edge=1000.0,       # ... and from the map edge (m)
             density=0.2)       # game maximum, towns per km^2 of land
+# Plateau tops and upland plains: flat (slope < 5 %) ground rising rise m
+# above the lowest ground within r_low, not a floor among high mountains
+# (at most `above` m of higher ground within 500 m), at least `area` km^2,
+# steep ground along >= `rim` of its edge (an escarpment), and a climbable
+# (slope < climb) way down to the lowland. One industry per top, at most
+# max_sites, for the types with plateau=True (hill_pad types first). The
+# generated maps' upland plains sit 40-50 m above the coastal plain.
+PLATEAU = dict(max_sites=3, rise=(40.0, 400.0), r_low=2500.0, above=120.0, area=0.15, climb=0.20,
+               rim=0.15)
 IND_GAP = 800.0                # industries keep this from each other and from towns (m)
+EDGE_GAP = 700.0               # land industries keep this from the map edge (m)
+HARBOUR_GAP = 700.0            # water industries keep this from natural deep harbours (m)
 BRIDGE = 250.0                 # longest bridge a town road can build (m)
 DX = 16.0                      # analysis grid (m)
 C = int(DX / PX_FINE)          # fine pixels per analysis cell
 R_SEA = 80.0                   # water narrower than 2 * R_SEA is river (or a ria finger)
-# validation per rule: footprint radius (m), mean slope range, optional core (radius, max slope)
-CHECK = {"paddy": (250, 0.0, 0.04, None), "lowland_field": (250, 0.0, 0.05, None),
-         "processing": (250, 0.0, 0.05, None), "coastal_plant": (300, 0.0, 0.04, None),
-         "pasture": (200, 0.02, 0.14, None), "hill_forest": (400, 0.08, 0.7, (80, 0.2)),
-         "plantation": (300, 0.03, 0.3, (80, 0.14)), "hill_pad": (150, 0.0, 0.10, None)}
+LEVELS = 4                     # relax levels 0 (ideal) .. 3 (loosest)
+# 4 m site check per rule: footprint radius (m), mean slope of its dry part
+# (min, max), min dry share, optional core (radius, max slope)
+CHECK = {"paddy": (250, 0.0, 0.05, 0.9, None), "lowland_field": (250, 0.0, 0.06, 0.9, None),
+         "processing": (250, 0.0, 0.06, 0.9, None), "coastal_plant": (300, 0.0, 0.06, 0.85, None),
+         "pasture": (200, 0.02, 0.16, 0.8, None), "hill_forest": (400, 0.06, 0.7, 0.0, (80, 0.25)),
+         "plantation": (300, 0.03, 0.3, 0.0, (80, 0.15)), "hill_pad": (150, 0.0, 0.10, 0.9, None),
+         "plateau": (200, 0.0, 0.07, 0.95, None)}
 HILL_RULES = ("hill_forest", "plantation", "hill_pad")
 FIELD_RULES = ("paddy", "lowland_field", "pasture")
 
@@ -176,7 +200,8 @@ def log(msg):
 class Terrain:
     def __init__(self, prefix):
         with open(prefix + "_settings.json") as f:
-            s = json.load(f)["import_settings"]
+            settings = json.load(f)
+        s = settings["import_settings"]
         v = np.asarray(Image.open(prefix + "_heightmap.png"))
         lo, hi = float(s["Minimum Height"]), float(s["Maximum Height"])
         self.hf = (lo + v.astype(np.float32) * np.float32((hi - lo) / 65535.0))
@@ -184,17 +209,18 @@ class Terrain:
         assert self.hf.shape == (n, n) and (n - 1) % C == 0, "square 4k+1 heightmap expected"
         self.n, self.half = n, (n - 1) * PX_FINE / 2
         gy, gx = np.gradient(self.hf, PX_FINE)
-        self.s4 = np.hypot(gx, gy)
+        s4 = np.hypot(gx, gy)
         del gy, gx
+        self.s16 = ndimage.uniform_filter(s4, C + 1)                # 16 m mean slope at 4 m spacing
+        del s4
         sub = np.s_[::C, ::C]
         self.h = ndimage.uniform_filter(self.hf, C + 1)[sub]
-        self.slope = ndimage.uniform_filter(self.s4, C + 1)[sub]     # mean 4 m slope per cell
+        self.slope = self.s16[sub]
         hmin = ndimage.minimum_filter(self.hf, C + 1)[sub]
         self.hmax = ndimage.maximum_filter(self.hf, C + 1)[sub]
-        self.nc = self.h.shape[0]
+        nc = self.nc = self.h.shape[0]
         self.land = hmin > 0.5                                       # every 4 m pixel dry
-        wet = self.h < 0
-        self.wet = wet
+        wet = self.wet = self.h < 0
         # sea = opening of the water by R_SEA, largest body; the rest is river
         core = ndimage.distance_transform_edt(wet) * DX > R_SEA
         lab, nl = ndimage.label(core)
@@ -202,12 +228,14 @@ class Terrain:
             core = lab == np.argmax(np.bincount(lab.ravel())[1:]) + 1
         self.sea = wet & (ndimage.distance_transform_edt(~core) * DX <= R_SEA + DX)
         self.river = wet & ~self.sea
-        big = 1e9
-        edt = lambda m: ndimage.distance_transform_edt(~m) * DX if m.any() else np.full(m.shape, big)
+        edt = lambda m: ndimage.distance_transform_edt(~m) * DX if m.any() else np.full(m.shape, 1e9)
         self.d_sea, self.d_river, self.d_water = edt(self.sea), edt(self.river), edt(wet)
         self.d_land = edt(~wet)                                      # for water cells: to the shore
-        i = np.arange(self.nc)
-        e = np.minimum(i, self.nc - 1 - i) * DX
+        self.d_mouth = edt(self.river & ndimage.binary_dilation(self.sea, iterations=2))
+        self.harbours = [self.cell(x, y) for x, y in settings.get("deep_harbours_xy_m", [])]
+        self.d_harbour = dist_to(self.harbours, wet.shape)
+        i = np.arange(nc)
+        e = np.minimum(i, nc - 1 - i) * DX
         self.d_edge = np.minimum(e[:, None], e[None, :])
         w = 2 * int(500 / DX) + 1
         self.relief = ndimage.maximum_filter(self.h, w) - ndimage.minimum_filter(self.h, w)
@@ -222,8 +250,8 @@ class Terrain:
         area = np.bincount(lab.ravel()) * DX * DX / 1e6
         area[0] = 0.0
         self.d_bigflat = edt(area[lab] >= 0.3)
-        # relative depth of the open sea (rank 0..1 among cells >= 350 m offshore),
-        # so platforms find the deepest water even on a shallow coast
+        # relative depth of the open sea (rank 0..1 among cells >= 350 m
+        # offshore): absolute depths are small on a shallow silty coast
         m = self.sea & (self.d_land >= 350)
         self.depth_rank = np.zeros(self.h.shape)
         if m.any():
@@ -239,10 +267,46 @@ class Terrain:
         self.cx, self.cy = gx, -gy
         self._disk = {}
         self.fields = {"slope": self.slope, "land": self.land.astype(np.float32),
+                       "dry_slope": np.where(self.land, self.slope, 0).astype(np.float32),
                        "flat3": (self.land & (self.slope < 0.03)).astype(np.float32),
                        "flat4": (self.land & (self.slope < 0.04)).astype(np.float32),
-                       "rough4": (~wet & (self.slope >= 0.04)).astype(np.float32),
+                       "rough4": (self.land & (self.slope >= 0.04)).astype(np.float32),
+                       "steep20": (self.slope > 0.20).astype(np.float32),
                        "steep25": (self.slope > 0.25).astype(np.float32)}
+        self._plateaus()
+
+    def _plateaus(self):
+        """Plateau tops: see PLATEAU. Sets rise (m above the lowest ground
+        within r_low), plateau mask and plateau_id (component label)."""
+        P, nc = PLATEAU, self.nc
+        hs = ndimage.gaussian_filter(self.h, 2)
+        f = 4                                                        # on a 64 m grid for speed
+        low = ndimage.minimum_filter(hs[::f, ::f], size=2 * int(P["r_low"] / (DX * f)) + 1)
+        low = np.repeat(np.repeat(low, f, 0), f, 1)[:nc, :nc]
+        self.rise = self.h - np.maximum(low, 0.0)
+        higher = ndimage.maximum_filter(hs, 2 * int(500 / DX) + 1) - hs
+        top = (self.land & (self.slope < 0.05) & (self.rise >= P["rise"][0]) & (self.rise <= P["rise"][1])
+               & (higher <= P["above"]))
+        lab, nl = ndimage.label(top)
+        self.plateau = np.zeros_like(top)
+        self.plateau_id = np.zeros(top.shape, int)
+        if not nl:
+            return
+        area = np.bincount(lab.ravel(), minlength=nl + 1) * DX * DX / 1e6
+        # escarpment: share of rim cells with steep ground within 160 m
+        rim = top & ~ndimage.binary_erosion(top)
+        steep = self.disk("steep20", 160) > 0.15
+        n_rim = np.bincount(lab[rim], minlength=nl + 1)
+        esc = np.bincount(lab[rim], weights=steep[rim], minlength=nl + 1) / np.maximum(n_rim, 1)
+        # a way down: climbable ground connects the top with lowland
+        cl, _ = ndimage.label(self.land & (self.slope < P["climb"]))
+        lowland = self.land & (self.rise < 20) & (self.slope < 0.04)
+        reach_l = np.unique(cl[lowland])
+        reach = np.isin(cl, reach_l[reach_l > 0])
+        ok = (area >= P["area"]) & (esc >= P["rim"])
+        ok[0] = False
+        self.plateau = top & ok[lab] & reach
+        self.plateau_id = np.where(self.plateau, lab, 0)
 
     def disk(self, name, r_m):
         """Mean of a field over a disk of radius r_m (m), memoised."""
@@ -257,6 +321,10 @@ class Terrain:
             self._disk[key] = num / den
         return self._disk[key]
 
+    def dry_slope(self, r_m):
+        """Mean slope of the dry part of a disk (as the 4 m check measures it)."""
+        return self.disk("dry_slope", r_m) / np.maximum(self.disk("land", r_m), 1e-3)
+
     def xy(self, i, j):
         """Analysis cell -> TF3 position (m), on the 4 m grid."""
         return int(round(j * DX - self.half)), int(round(self.half - i * DX))
@@ -267,7 +335,56 @@ class Terrain:
 
     def cell(self, x, y):
         i, j = self.ij(x, y)
-        return min(self.nc - 1, round(i / C)), min(self.nc - 1, round(j / C))
+        return min(self.nc - 1, max(0, round(i / C))), min(self.nc - 1, max(0, round(j / C)))
+
+    def stats(self, x, y, r_m):
+        """4 m footprint statistics of a disk of radius r_m around (x, y)."""
+        i, j = self.ij(x, y)
+        sl, d2 = window(self.hf.shape, i, j, int(r_m / PX_FINE))
+        disk = d2 * (PX_FINE / DX) ** 2 <= r_m * r_m
+        ss, hw = self.s16[sl][disk], self.hf[sl][disk]
+        dry = hw > 0.5
+        c = self.cell(x, y)
+        return dict(h=float(self.hf[i, j]), slope=float(ss[dry].mean()) if dry.any() else 0.0,
+                    rough=float((dry & (ss >= TOWN["flat_s"])).mean()), wet=float((hw < 0).mean()),
+                    dry=float(dry.mean()), d_sea=float(self.d_sea[c]), rise=float(self.rise[c]),
+                    main=bool(self.main[c]))
+
+
+def site_check(T, x, y, kind, site=""):
+    """The 4 m check shared by selection and validation. kind = "town" or an
+    industry tag; site = "plateau" for a plateau site. Returns (stats, problems)."""
+    if kind == "town":
+        st = T.stats(x, y, TOWN["r_fp"])
+        bad = []
+        if st["h"] <= 0.5:
+            bad.append(f"not on dry land (h {st['h']:.2f})")
+        if st["rough"] > TOWN["rough"] or st["dry"] < TOWN["dry"] or st["slope"] >= TOWN["slope"]:
+            bad.append(f"footprint rough {st['rough']:.2f}, dry {st['dry']:.2f}, slope {st['slope']:.3f}")
+        if not st["main"]:
+            bad.append("not road-connected to the mainland")
+        return st, bad
+    spec = INDUSTRIES[kind]
+    if spec["water"]:
+        st = T.stats(x, y, spec["clear"])
+        ok = st["h"] < 0 and st["wet"] == 1.0
+        return st, [] if ok else [f"h {st['h']:.1f}, only {st['wet'] * 100:.0f}% water within {spec['clear']:.0f} m"]
+    r, lo, hi, dry_min, core = CHECK["plateau" if site == "plateau" else spec["rule"]]
+    st = T.stats(x, y, r)
+    bad = []
+    if st["h"] <= 0.5:
+        bad.append(f"not on dry land (h {st['h']:.2f})")
+    if not lo <= st["slope"] <= hi:
+        bad.append(f"footprint slope {st['slope']:.3f} outside {lo:.2f}-{hi:.2f}")
+    if st["dry"] < dry_min:
+        bad.append(f"footprint only {st['dry'] * 100:.0f}% dry")
+    if core and T.stats(x, y, core[0])["slope"] > core[1]:
+        bad.append(f"core steeper than {core[1]:.2f}")
+    if site == "plateau" and st["rise"] < PLATEAU["rise"][0] - 10:
+        bad.append(f"only {st['rise']:.0f} m above the lowland")
+    if not st["main"]:
+        bad.append("not road-connected to the mainland")
+    return st, bad
 
 
 def smooth_noise(shape, rng, sigma_m):
@@ -296,26 +413,28 @@ def block(score, i, j, r_m):
     score[sl][d2 <= r_m * r_m] = -np.inf
 
 
-def pick(score, n, spacing, repel=0.0):
-    """Greedy: best cell, block `spacing` around it (and damp the score
-    within `repel` metres), repeat. Spacing is relaxed if n do not fit."""
-    for f in (1.0, 0.8, 0.65, 0.5):
-        s, pts = score.copy(), []
-        for _ in range(n):
-            k = int(np.argmax(s))
-            if not s.flat[k] > 0:
-                break
-            i, j = divmod(k, s.shape[1])
-            pts.append((i, j))
-            if repel:
-                sl, d2 = window(s.shape, i, j, int(math.ceil(2 * repel / DX)))
-                s[sl] *= 1.0 - 0.6 * np.exp(-d2 / repel ** 2)
-            block(s, i, j, spacing * f)
-        if len(pts) == n:
+def pick(score, n, spacing, accept, repel=0.0, tries=400):
+    """Greedy: best cell that passes accept(i, j) (the 4 m check), block
+    `spacing` around it (and damp the score within `repel` metres), repeat.
+    Returns the picks and the number of cells that failed the check."""
+    s, pts, fails = score.copy(), [], 0
+    while len(pts) < n:
+        k = int(np.argmax(s))
+        if not s.flat[k] > 0:
             break
-    if f < 1.0 or len(pts) < n:
-        log(f"    note: {len(pts)}/{n} placed, spacing relaxed to {spacing * f:.0f} m")
-    return pts
+        i, j = divmod(k, s.shape[1])
+        if not accept(i, j):
+            fails += 1
+            block(s, i, j, 48.0 if fails < 100 else 120.0)
+            if fails > tries:
+                break
+            continue
+        pts.append((i, j))
+        if repel:
+            sl, d2 = window(s.shape, i, j, int(math.ceil(2 * repel / DX)))
+            s[sl] *= 1.0 - 0.6 * np.exp(-d2 / repel ** 2)
+        block(s, i, j, spacing)
+    return pts, fails
 
 
 def contour_angle(gx, gy, rng, eps=0.004):
@@ -334,21 +453,44 @@ def gauss(x, mu, sd):
 # --------------------------------------------------------------------------
 # towns
 
-def place_towns(T, n, rng):
+def place_towns(T, n, rng, avoid=()):
+    """Greedy town sites; `avoid` = industry cells reserved beforehand (towns
+    keep 1.2 km from them, the gap of a 'far' industry)."""
     rough = T.disk("rough4", TOWN["r_fp"])
     dry = T.disk("land", TOWN["r_fp"])
-    ms = T.disk("slope", 300)
+    ms = T.dry_slope(TOWN["r_fp"])
     plain = T.disk("flat4", 2000)                    # openness of the plain or valley
     acc_sea = np.exp(-np.maximum(T.d_sea - 300, 0) / 1500)
     acc_riv = np.exp(-np.maximum(T.d_river - 150, 0) / 800)
     acc = np.maximum(acc_sea, acc_riv)
-    ok = (T.land & T.main & (T.slope < TOWN["flat_s"]) & (rough <= TOWN["rough"]) & (dry >= TOWN["dry"])
-          & (ms < 0.05) & (T.d_water >= TOWN["shore"]) & (T.h < TOWN["h_max"]) & (T.d_edge >= TOWN["edge"]))
     noise = smooth_noise(T.h.shape, rng, 600)
-    score = ((1 - rough) ** 2 * dry * (0.3 + plain) * (0.55 + 0.45 * acc) * np.exp(-T.h / 150)
-             * np.clip(1 + 0.2 * noise, 0.5, 1.5))
-    score = np.where(ok, score, -np.inf)
-    pts = pick(score, n, TOWN["spacing"], TOWN["repel"])
+    base = ((1 - rough) ** 2 * dry * (0.3 + plain) * (0.55 + 0.45 * acc) * np.exp(-T.h / 150)
+            * np.clip(1 + 0.2 * noise, 0.5, 1.5))
+    accept = lambda i, j: not site_check(T, *T.xy(i, j), "town")[1]
+    pts = []
+    # relax: spacing first, then height and edge limits
+    for lv, f in ((0, 1.0), (0, 0.8), (1, 0.8), (1, 0.65), (2, 0.5)):
+        if len(pts) >= n:
+            break
+        h_max, edge, shore = ((TOWN["h_max"], TOWN["edge"], TOWN["shore"]),
+                              (TOWN["h_max"] + 100, 0.8 * TOWN["edge"], TOWN["shore"]),
+                              (TOWN["h_max"] + 250, 0.6 * TOWN["edge"], 0.7 * TOWN["shore"]))[lv]
+        ok = (T.land & T.main & (T.slope < TOWN["flat_s"]) & (rough <= TOWN["rough"]) & (dry >= TOWN["dry"])
+              & (ms < TOWN["slope"]) & (T.d_water >= shore) & (T.h < h_max) & (T.d_edge >= edge))
+        score = np.where(ok, base, -np.inf)
+        for p in avoid:
+            block(score, *p, 1200.0 + 250 * 2.2)     # room for the 'far' gap of a big town
+        for p in pts:
+            sl, d2 = window(score.shape, *p, int(math.ceil(2 * TOWN["repel"] / DX)))
+            score[sl] *= 1.0 - 0.6 * np.exp(-d2 / TOWN["repel"] ** 2)
+            block(score, *p, TOWN["spacing"] * f)
+        new, fails = pick(score, n - len(pts), TOWN["spacing"] * f, accept, TOWN["repel"])
+        pts += new
+        if (lv, f) != (0, 1.0) and new:
+            log(f"  towns: {len(new)} placed with spacing {TOWN['spacing'] * f:.0f} m, height < {h_max:.0f} m")
+    if len(pts) < n:
+        log(f"  towns: only {len(pts)}/{n} placed - not enough flat, dry, connected land "
+            f"(footprint {TOWN['r_fp']:.0f} m, <= {TOWN['rough'] * 100:.0f}% rough) even at 1 km spacing")
     # size: rank by the flat land around the town and water access, mapped
     # onto the game's spread (a couple of ~3 cities, many ~0.6-1.3 towns)
     cap = T.disk("flat4", 1500)
@@ -357,8 +499,8 @@ def place_towns(T, n, rng):
     rank[np.argsort(-raw)] = np.arange(len(pts)) / max(1, len(pts) - 1)
     towns = []
     for (i, j), q in zip(pts, rank):
-        base = 0.65 + 2.45 * (1 - q) ** 2.6
-        sf = np.clip(base * np.exp(rng.normal(0, 0.12, 3)), 0.6, 3.2)
+        base_s = 0.65 + 2.45 * (1 - q) ** 2.6
+        sf = np.clip(base_s * np.exp(rng.normal(0, 0.12, 3)), 0.6, 3.2)
         x, y = T.xy(i, j)
         towns.append(dict(ij=(i, j), x=x, y=y, size=[round(float(v), 2) for v in sf],
                           coastal=bool(T.d_sea[i, j] < 2000)))
@@ -401,81 +543,101 @@ def town_needs(towns, placed_tags, rng):
 
 
 # --------------------------------------------------------------------------
-# industry rules: terrain score (> 0 where the site is allowed). Town,
-# input and noise weights are applied on top in place_industries.
+# industry rules: terrain score (> 0 where the site is allowed) at relax
+# level lv (0 = ideal, 3 = loosest). Town, input and noise weights are
+# applied on top in place_industries; the 4 m CHECK always applies.
 
-def rule_paddy(T, spec):
+def rule_paddy(T, spec, lv):
     """Paddies: flat lowland and valley floors, best by a river."""
-    f = T.disk("flat3", 250)
-    ok = T.land & (T.slope < 0.03) & (f >= 0.9) & (T.h < 60) & (T.relief < 120)
+    fmin, h_max, rel = ((0.9, 60, 120), (0.85, 100, 200), (0.8, 200, 1e9), (0.75, 1e9, 1e9))[lv]
+    f = T.disk("flat3" if lv == 0 else "flat4", 250)
+    ok = (T.land & (T.slope < 0.04) & (f >= fmin) & (T.disk("land", 250) >= 0.92) & (T.h < h_max)
+          & (T.relief < rel))
     acc_riv = np.exp(-np.maximum(T.d_river - 150, 0) / 1000)
     return np.where(ok, f * np.exp(-T.h / 50) * (0.8 + 0.2 * acc_riv) * T.coastal, -np.inf)
 
 
-def rule_lowland_field(T, spec):
+def rule_lowland_field(T, spec, lv):
     """Flat lowland (cotton, clay and sand pits); `wet` draws it to water."""
+    fmin, h_max, rel = ((0.85, 80, 150), (0.8, 150, 250), (0.75, 300, 1e9), (0.7, 1e9, 1e9))[lv]
     f = T.disk("flat4", 250)
-    ok = T.land & (T.slope < 0.04) & (f >= 0.85) & (T.h < 80) & (T.relief < 150)
+    ok = (T.land & (T.slope < 0.05) & (f >= fmin) & (T.disk("land", 250) >= 0.92) & (T.h < h_max)
+          & (T.relief < rel))
     wet = spec.get("wet", 0.0)
     s = f * np.exp(-T.h / 80) * T.coastal * ((1 - wet) + wet * np.exp(-T.d_water / 600))
     return np.where(ok, s, -np.inf)
 
 
-def rule_pasture(T, spec):
+def rule_pasture(T, spec, lv):
     """Gentle hills and valley margins (3-12 %), lowish, next to a flat."""
-    ms = T.disk("slope", 200)
-    ok = (T.land & (ms >= 0.03) & (ms <= 0.12) & (T.disk("steep25", 150) < 0.1) & (T.h < 120)
-          & (T.d_bigflat < 600))
+    lo, hi, st, h_max, d_flat = ((0.03, 0.12, 0.1, 120, 600), (0.02, 0.14, 0.15, 200, 1000),
+                                 (0.02, 0.15, 0.2, 400, 2000), (0.02, 0.15, 0.25, 1e9, 1e9))[lv]
+    ms = T.dry_slope(200)
+    ok = (T.land & (ms >= lo) & (ms <= hi) & (T.disk("steep25", 150) < st) & (T.h < h_max)
+          & (T.d_bigflat < d_flat) & (T.disk("land", 200) >= 0.85))
     return np.where(ok, gauss(ms, 0.07, 0.035) * np.exp(-T.h / 100) * T.coastal, -np.inf)
 
 
-def rule_hill_forest(T, spec):
+def rule_hill_forest(T, spec, lv):
     """Wooded hillside (12-60 % around) with a reasonably flat core, not the
     highest peaks, within 1.5 km of a valley floor so it can be reached."""
-    ms, core = T.disk("slope", 400), T.disk("slope", 80)
-    h_top = min(600.0, 0.7 * float(T.h.max()))
-    ok = (T.land & (ms >= 0.12) & (ms <= 0.6) & (core <= 0.15) & (T.h >= 30) & (T.h <= h_top)
-          & (T.d_bigflat <= 1500))
-    s = gauss(ms, 0.28, 0.15) * gauss(T.d_bigflat, 600, 700) * np.clip((T.h - 30) / 100, 0.1, 1)
+    lo, hi, cmax, top, d_flat = ((0.12, 0.6, 0.15, 0.7, 1500), (0.08, 0.65, 0.2, 0.8, 2500),
+                                 (0.06, 0.7, 0.24, 0.9, 4000), (0.06, 0.7, 0.24, 1.0, 1e9))[lv]
+    ms, core = T.dry_slope(400), T.disk("slope", 80)
+    h_top = min(600.0 if lv == 0 else 1e9, top * float(T.h.max()))
+    ok = (T.land & (ms >= lo) & (ms <= hi) & (core <= cmax) & (T.h >= 15) & (T.h <= h_top)
+          & (T.d_bigflat <= d_flat))
+    s = gauss(ms, 0.28, 0.15) * gauss(T.d_bigflat, 600, 700 * (1 + lv)) * np.clip((T.h - 30) / 100, 0.1, 1)
     return np.where(ok, s, -np.inf)
 
 
-def rule_plantation(T, spec):
+def rule_plantation(T, spec, lv):
     """Rubber on gentle-moderate low hills (5-25 %), flat core, reachable."""
-    ms, core = T.disk("slope", 300), T.disk("slope", 80)
-    ok = (T.land & (ms >= 0.05) & (ms <= 0.25) & (core <= 0.10) & (T.h >= 15) & (T.h <= 250)
-          & (T.d_bigflat <= 1000))
+    lo, hi, cmax, h_max, d_flat = ((0.05, 0.25, 0.10, 250, 1000), (0.04, 0.28, 0.12, 400, 2000),
+                                   (0.03, 0.3, 0.14, 1e9, 4000), (0.03, 0.3, 0.14, 1e9, 1e9))[lv]
+    ms, core = T.dry_slope(300), T.disk("slope", 80)
+    ok = (T.land & (ms >= lo) & (ms <= hi) & (core <= cmax) & (T.h >= 10) & (T.h <= h_max)
+          & (T.d_bigflat <= d_flat))
     return np.where(ok, gauss(ms, 0.12, 0.07) * np.exp(-T.h / 200), -np.inf)
 
 
-def rule_hill_pad(T, spec):
+def rule_hill_pad(T, spec, lv):
     """Mines, quarries, oil wells: a flat pad at the foot of real hills
     (>= 100 m relief within 500 m), not on the peaks, reachable from a
     valley; `inland` prefers the interior (coal, iron)."""
-    pad = T.disk("slope", 150)
-    h_top = min(350.0, 0.5 * float(T.h.max()))
-    ok = (T.land & (T.slope < 0.08) & (pad <= 0.08) & (T.relief >= 100) & (T.h >= 20) & (T.h <= h_top)
-          & (T.d_bigflat <= 1200))
+    rel, pmax, top, d_flat = ((100, 0.08, 0.5, 1200), (60, 0.09, 0.7, 2500), (30, 0.095, 0.85, 5000),
+                              (0, 0.095, 1.0, 1e9))[lv]
+    pad = T.dry_slope(150)
+    h_top = min(350.0 if lv == 0 else 1e9, top * float(T.h.max()))
+    ok = (T.land & (T.slope < 0.1) & (pad <= pmax) & (T.relief >= rel) & (T.h >= 10) & (T.h <= h_top)
+          & (T.d_bigflat <= d_flat) & (T.disk("land", 150) >= 0.92))
     inland = spec.get("inland", 0.0)
-    s = (np.clip(T.relief / 300, 0, 1) * (1.2 - pad / 0.08) * np.exp(-T.d_bigflat / 1500)
+    s = (np.clip(T.relief / 300, 0.05, 1) * (1.2 - pad / 0.1) * np.exp(-T.d_bigflat / 1500)
          * ((1 - inland) + inland * np.clip(T.d_sea / 8000, 0.1, 1)))
     return np.where(ok, s, -np.inf)
 
 
-def rule_coastal_plant(T, spec):
-    """Refinery: flat, low coastal land on the open sea (tanker access),
-    away from mountains."""
-    f = T.disk("flat3", 300)
-    ok = (T.land & (T.slope < 0.03) & (f >= 0.85) & (T.h < 15) & (T.d_sea >= 100) & (T.d_sea <= 1000)
-          & (T.relief < 80))
-    return np.where(ok, f * np.exp(-T.d_sea / 500), -np.inf)
+def rule_coastal_plant(T, spec, lv):
+    """Refinery: flat, low land with ship access - the open coast, the
+    natural deep harbour or a river mouth; then anywhere near water."""
+    access = np.minimum(np.minimum(T.d_sea, T.d_harbour), T.d_mouth)
+    fmin, h_max, d_max, rel = ((0.85, 15, 1000, 80), (0.8, 30, 1500, 150), (0.75, 60, 2500, 1e9),
+                               (0.7, 100, 4000, 1e9))[lv]
+    f = T.disk("flat3" if lv == 0 else "flat4", 300)
+    d_acc = T.d_sea if lv == 0 else access if lv < 3 else np.minimum(access, T.d_water)
+    ok = (T.land & (T.slope < 0.04) & (f >= fmin) & (T.disk("land", 300) >= 0.87) & (T.h < h_max)
+          & (d_acc <= d_max) & (T.relief < rel))
+    s = f * np.exp(-d_acc / 800) * np.exp(-T.h / 40)
+    return np.where(ok, s, -np.inf)
 
 
-def rule_processing(T, spec):
+def rule_processing(T, spec, lv):
     """Factories: flat land on a transport corridor (coast, river, open
     valley); `wet` draws it to water (paper mill)."""
+    fmin, h_max, rel = ((0.85, 120, 200), (0.8, 250, 350), (0.75, 1e9, 1e9), (0.7, 1e9, 1e9))[lv]
     f = T.disk("flat4", 250)
-    ok = T.land & (T.slope < 0.04) & (f >= 0.85) & (T.h < 120) & (T.relief < 200)
+    ok = (T.land & (T.slope < 0.05) & (f >= fmin) & (T.disk("land", 250) >= 0.92) & (T.h < h_max)
+          & (T.relief < rel))
     corridor = np.maximum(np.maximum(np.exp(-np.maximum(T.d_sea - 300, 0) / 2000),
                                      np.exp(-np.maximum(T.d_river - 150, 0) / 1000)), T.disk("flat4", 2000))
     wet = spec.get("wet", 0.0)
@@ -484,25 +646,37 @@ def rule_processing(T, spec):
 
 
 def water_ok(T, spec, edge):
-    return T.sea & (T.hmax < -2) & (T.d_land >= spec["clear"] + DX) & (T.d_edge >= edge)
+    return (T.sea & (T.hmax < -0.5) & (T.d_land >= spec["clear"] + DX) & (T.d_edge >= edge)
+            & (T.d_harbour >= HARBOUR_GAP))
 
 
-def rule_offshore(T, spec):
-    """Oil platform: the deepest open water (top half by depth)."""
-    ok = water_ok(T, spec, 1200) & (T.depth_rank >= 0.5)
-    return np.where(ok, T.depth_rank ** 3, -np.inf)
+def rule_offshore(T, spec, lv):
+    """Oil platform: the deepest open water (rank of depth; top half first)."""
+    rmin, edge = ((0.5, 1200), (0.3, 800), (0.1, 500), (0.0, 300))[lv]
+    ok = water_ok(T, spec, edge) & (T.depth_rank >= rmin)
+    return np.where(ok, 0.05 + T.depth_rank ** 3, -np.inf)
 
 
-def rule_fishing(T, spec):
-    """Fishing grounds: moderate depth in the sea and bays."""
-    ok = water_ok(T, spec, 500) & (T.depth_rank >= 0.1) & (T.depth_rank <= 0.85)
-    return np.where(ok, gauss(T.depth_rank, 0.45, 0.25) * (0.3 + T.disk("land", 1500)), -np.inf)
+def rule_fishing(T, spec, lv):
+    """Fishing grounds: moderate depth (middle ranks) in the sea and bays."""
+    lo, hi, edge = ((0.1, 0.85, 500), (0.0, 0.95, 400), (0.0, 1.0, 300), (0.0, 1.0, 300))[lv]
+    ok = water_ok(T, spec, edge) & (T.depth_rank >= lo) & (T.depth_rank <= hi)
+    return np.where(ok, (0.1 + gauss(T.depth_rank, 0.45, 0.25)) * (0.3 + T.disk("land", 1500)), -np.inf)
 
 
-def rule_shallows(T, spec):
-    """Sand dredger: shallow-moderate water, best off a river mouth."""
-    ok = water_ok(T, spec, 500) & (T.depth_rank <= 0.6)
-    return np.where(ok, gauss(T.depth_rank, 0.25, 0.2) * (0.2 + np.exp(-T.d_river / 1500)), -np.inf)
+def rule_shallows(T, spec, lv):
+    """Sand dredger: shallow-moderate water (low ranks), best off a river mouth."""
+    hi, edge = ((0.6, 500), (0.8, 400), (1.0, 300), (1.0, 300))[lv]
+    ok = water_ok(T, spec, edge) & (T.depth_rank <= hi)
+    return np.where(ok, (0.1 + gauss(T.depth_rank, 0.25, 0.2)) * (0.2 + np.exp(-T.d_mouth / 1500)), -np.inf)
+
+
+def rule_plateau(T, spec, lv):
+    """Plateau top: flat footprint, well above the lowland, reachable."""
+    f = T.disk("flat4", 200)
+    ok = T.plateau & (f >= 0.85) & (T.disk("land", 200) >= 0.97)
+    s = f * gauss(T.rise, 150, 150) * (0.5 + T.disk("flat4", 600))
+    return np.where(ok, s, -np.inf)
 
 
 RULES = {k[5:]: v for k, v in globals().items() if k.startswith("rule_")}
@@ -519,59 +693,129 @@ def town_factor(mode, ctx):
     return 1.0
 
 
-def place_industries(T, towns, counts, rng):
-    # placement order: catalogue order, each type once its inputs are placed
+def reserve_plateaus(T, counts, rng):
+    """Plateau sites, chosen before the towns (which then keep their
+    distance): one industry per top, at most max_sites, hill pads (quarry,
+    mines, oil well) before forests. Returns {tag: [(i, j, 0, "plateau")]}."""
+    tops = len(np.unique(T.plateau_id[T.plateau]))
+    log(f"  plateau tops: {tops}" + (f" ({T.plateau.sum() * DX * DX / 1e6:.1f} km^2)" if tops else
+                                     " - plateau industries use their normal rules"))
+    out, used, pts = {}, set(), []
+    for tag in sorted((k for k in INDUSTRIES if INDUSTRIES[k].get("plateau") and counts[k] > 0),
+                      key=lambda k: INDUSTRIES[k]["rule"] != "hill_pad"):
+        if len(used) >= min(PLATEAU["max_sites"], tops):
+            break
+        noise = np.clip(1 + 0.25 * smooth_noise(T.h.shape, rng, 800), 0.4, 1.6)
+        score = rule_plateau(T, INDUSTRIES[tag], 0) * noise
+        score[~T.main | (T.d_water < 60) | (T.d_edge < EDGE_GAP) | np.isin(T.plateau_id, list(used))] = -np.inf
+        for p in pts:
+            block(score, *p, IND_GAP)
+        new, _ = pick(score, 1, 0.0, lambda i, j: not site_check(T, *T.xy(i, j), tag, "plateau")[1])
+        for i, j in new:
+            out[tag] = [(i, j, 0, "plateau")]
+            used.add(int(T.plateau_id[i, j]))
+            pts.append((i, j))
+            log(f"  {tag}: plateau site {T.rise[i, j]:.0f} m above the lowland (h {T.h[i, j]:.0f} m)")
+    if tops and not used:
+        log("  plateau tops too small or too rough for an industry footprint - normal rules")
+    return out
+
+
+def place_industries(T, towns, counts, rng, reserved=None):
+    """Returns (industries, unplaced) where unplaced = [(tag, n_missing, reason)];
+    reserved = pre-placed plateau sites."""
+    # placement order: each type once its inputs are placed; among those, the
+    # scarcest sites first (fewest ideal-terrain cells per industry wanted),
+    # so plentiful types do not take the few spots a refinery can use
+    def scarcity(k):
+        if counts[k] <= 0:
+            return 0.0
+        s = RULES[INDUSTRIES[k]["rule"]](T, INDUSTRIES[k], 0)
+        ok = np.isfinite(s) & (T.main | T.wet) & (T.d_edge >= EDGE_GAP)
+        return ok.sum() / counts[k]
+    area = {k: scarcity(k) for k in INDUSTRIES}
     order, done = [], set()
     while len(order) < len(INDUSTRIES):
-        k = next((k for k in INDUSTRIES if k not in done
-                  and all(any(t in done for t in g) for g in INDUSTRIES[k]["needs"])), None)
-        if k is None:
+        ready = [k for k in INDUSTRIES if k not in done      # every wanted input type placed first
+                 and all(t in done for g in INDUSTRIES[k]["needs"] for t in g if counts[t] > 0)]
+        if not ready:
             order += [k for k in INDUSTRIES if k not in done]
             break
+        k = min(ready, key=lambda k: area[k])
         order.append(k)
         done.add(k)
-    placed = {k: [] for k in INDUSTRIES}
+    placed = {k: [] for k in INDUSTRIES}     # tag -> [(i, j, level, site)]
     big = np.zeros(T.h.shape)
     ii, jj = np.ogrid[:T.nc, :T.nc]
     for t in towns:
         d = np.hypot(ii - t["ij"][0], jj - t["ij"][1]) * DX
         big = np.maximum(big, sum(t["size"]) / 9 * gauss(d, 1200, 1000))
     ctx = {"d_town": dist_to([t["ij"] for t in towns], T.h.shape), "big_town": big}
+    unplaced = []
+
+    def excluded(score, tag, own_spacing, lv=0):
+        """Hard limits: mainland, shore and edge gaps, towns, other industries."""
+        spec = INDUSTRIES[tag]
+        if not spec["water"]:
+            score[~T.main | (T.d_water < 60) | (T.d_edge < EDGE_GAP)] = -np.inf
+        score[T.d_edge < 400] = -np.inf
+        gap_t = 1200.0 if spec["town"] == "far" and lv < 2 else 0.0
+        for t in towns:                      # bigger towns grow further
+            block(score, *t["ij"], max(gap_t, IND_GAP + 250 * max(0.0, sum(t["size"]) / 3 - 1)))
+        for k, pts in placed.items():
+            for p in pts:
+                block(score, *p[:2], own_spacing if k == tag else IND_GAP)
+        return score
+
+    for tag, pts in (reserved or {}).items():
+        placed[tag] += pts
+
     for tag in order:
         spec, n = INDUSTRIES[tag], counts[tag]
-        if n <= 0:
+        if n <= 0 or len(placed[tag]) >= n:
             continue
         missing = [g for g in spec["needs"] if not any(placed[t] for t in g)]
         if missing:
-            log(f"  {tag}: skipped, needs {' and '.join('/'.join(g) for g in missing)} on the map")
+            why = " and ".join("/".join(g) for g in missing)
+            unplaced.append((tag, n, f"needs {why}, which is not on the map"))
+            log(f"  NOT PLACED {tag} x{n}: needs {why}, which is not on the map")
             continue
-        score = RULES[spec["rule"]](T, spec).astype(np.float64)
-        score *= town_factor(spec["town"], ctx)
         linked = [t for g in spec["needs"] for t in g] + list(spec["near"])
+        weight = town_factor(spec["town"], ctx) * np.clip(1 + 0.25 * smooth_noise(T.h.shape, rng, 800), 0.4, 1.6)
         for g in list(spec["needs"]) + [(t,) for t in spec["near"]]:
-            pts = [p for t in g for p in placed[t]]
+            pts = [p[:2] for t in g for p in placed[t]]
             if pts:
-                score *= 0.15 + np.exp(-dist_to(pts, T.h.shape) / 3000)
-        # spread over the map: damp the score near unrelated industries
-        others = [p for k, v in placed.items() if k not in linked for p in v]
-        if others:
-            score *= 1 - 0.5 * np.exp(-dist_to(others, T.h.shape) / 2500)
-        score *= np.clip(1 + 0.25 * smooth_noise(T.h.shape, rng, 800), 0.4, 1.6)
-        if not spec["water"]:
-            score[~T.main | (T.d_water < 60)] = -np.inf
-        score[T.d_edge < 400] = -np.inf
-        gap_t = 1200.0 if spec["town"] == "far" else 0.0
-        for t in towns:                      # bigger towns grow further
-            block(score, *t["ij"], max(gap_t, IND_GAP + 250 * max(0.0, sum(t["size"]) / 3 - 1)))
-        for pts in placed.values():
-            for p in pts:
-                block(score, *p, IND_GAP)
-        log(f"  {tag}: {int(np.isfinite(score).sum() * DX * DX / 1e4)} ha of candidate cells")
-        placed[tag] = pick(score, n, spec["spacing"])
+                weight = weight * (0.15 + np.exp(-dist_to(pts, T.h.shape) / 3000))
+        others = [p[:2] for k, v in placed.items() if k not in linked for p in v]
+        if others:                           # spread over the map, away from unrelated industries
+            weight = weight * (1 - 0.5 * np.exp(-dist_to(others, T.h.shape) / 2500))
+        acc = lambda i, j: not site_check(T, *T.xy(i, j), tag)[1]
+        diag = []
+        for lv in range(LEVELS):
+            if len(placed[tag]) >= n:
+                break
+            f = (1.0, 0.8, 0.65, 0.5)[lv]
+            terrain = RULES[spec["rule"]](T, spec, lv)
+            score = excluded(terrain * weight, tag, spec["spacing"] * f, lv)
+            new, fails = pick(score, n - len(placed[tag]), spec["spacing"] * f, acc)
+            placed[tag] += [(i, j, lv, "") for i, j in new]
+            diag.append((lv, np.isfinite(terrain).sum() * DX * DX / 1e4,
+                         np.isfinite(score).sum() * DX * DX / 1e4, fails))
+            if new and lv:
+                log(f"  {tag}: {len(new)} placed at relax level {lv}")
+        got = len(placed[tag])
+        if got < n:
+            lv, a_t, a_s, fails = diag[-1]
+            why = (f"no site even at relax level {LEVELS - 1}: {a_t:.0f} ha fit the '{spec['rule']}' terrain rule, "
+                   f"{a_s:.0f} ha left after the gaps to towns ({IND_GAP:.0f} m+) and industries"
+                   + (", edge and harbour" if spec["water"] else ", mainland and edge")
+                   + f", {fails} candidate cells failed the 4 m check")
+            unplaced.append((tag, n - got, why))
+            log(f"  NOT PLACED {tag} {got}/{n}: {why}")
     out = []
     for tag in INDUSTRIES:
         spec = INDUSTRIES[tag]
-        for i, j in placed[tag]:
+        for i, j, lv, site in placed[tag]:
             if spec["water"]:
                 a = float(rng.uniform(-math.pi / 2, math.pi / 2))
             elif spec["rule"] == "coastal_plant":
@@ -579,8 +823,8 @@ def place_industries(T, towns, counts, rng):
             else:
                 a = contour_angle(T.gx[i, j], T.gy[i, j], rng)
             x, y = T.xy(i, j)
-            out.append(dict(tag=tag, ij=(i, j), x=x, y=y, angle=a))
-    return out
+            out.append(dict(tag=tag, ij=(i, j), x=x, y=y, angle=a, level=lv, site=site))
+    return out, unplaced
 
 
 # --------------------------------------------------------------------------
@@ -646,17 +890,22 @@ def draw_marker(d, x, y, kind, colour, r):
         d.polygon([(x, y - r - 3), (x + r + 2, y + r), (x - r - 2, y + r)], fill=colour, outline=ol, width=2)
 
 
+PLATEAU_RING = (255, 140, 0)
+
+
 def render(T, towns, industries, path, title):
     """Shaded map under a header (title + legend); towns as white discs
     sized by their mean size factor with a ring for the footprint;
     industries as markers: square = fields, triangle = hills, circle =
-    processing, diamond = water."""
+    processing, diamond = water; an orange ring marks a plateau site."""
     step = max(1, math.ceil((T.n - 1) / 2048))           # preview <= ~2049 px
     mp = Image.fromarray(colorize(T.hf[::step, ::step], PX_FINE * step))
     f_town, f_ind, f_title = load_font(22, bold=True), load_font(16), load_font(24, bold=True)
     probe = ImageDraw.Draw(mp)
     rows = [("town (size, ring = 500 m footprint)", None)] + [
         (f"{INDUSTRIES[k]['label']} x{c}", k) for k, c in count_by_tag(industries).items()]
+    if any(it["site"] == "plateau" for it in industries):
+        rows.append(("plateau site", "plateau"))
     lines, x = [[]], 14
     for text, tag in rows:                   # wrap the legend
         w = 26 + probe.textlength(text, font=f_ind) + 26
@@ -670,7 +919,6 @@ def render(T, towns, industries, path, title):
     img.paste(mp, (0, top))
     d = ImageDraw.Draw(img)
     px = lambda x, y: ((x + T.half) / (PX_FINE * step), top + (T.half - y) / (PX_FINE * step))
-
     boxes = []                               # occupied screen boxes (markers, labels)
     overlaps = lambda b: any(b[0] < c[2] and c[0] < b[2] and b[1] < c[3] and c[1] < b[3] for c in boxes)
 
@@ -692,8 +940,10 @@ def render(T, towns, industries, path, title):
     marks = []
     for it in industries:
         x, y = px(it["x"], it["y"])
+        if it["site"] == "plateau":
+            d.ellipse([x - 17, y - 17, x + 17, y + 17], outline=PLATEAU_RING, width=4)
         draw_marker(d, x, y, marker_kind(it["tag"]), INDUSTRIES[it["tag"]]["colour"], 9)
-        marks.append((x, y, 12, INDUSTRIES[it["tag"]]["label"], f_ind, 2))
+        marks.append((x, y, 18 if it["site"] else 12, INDUSTRIES[it["tag"]]["label"], f_ind, 2))
     for t in towns:
         x, y = px(t["x"], t["y"])
         s = sum(t["size"]) / 3
@@ -709,6 +959,8 @@ def render(T, towns, industries, path, title):
         for x, text, tag in line:
             if tag is None:
                 d.ellipse([x, y - 8, x + 16, y + 8], fill=(255, 255, 255), outline=(0, 0, 0), width=2)
+            elif tag == "plateau":
+                d.ellipse([x, y - 9, x + 18, y + 9], outline=PLATEAU_RING, width=3)
             else:
                 draw_marker(d, x + 8, y, marker_kind(tag), INDUSTRIES[tag]["colour"], 7)
             d.text((x + 26, y - 10), text, fill=(235, 235, 235), font=f_ind)
@@ -726,53 +978,16 @@ def count_by_tag(industries):
 # validation at 4 m: decode the written positions back onto the heightmap
 
 def validate(T, towns, industries):
-    hf = T.hf
-    s16 = ndimage.uniform_filter(T.s4, C + 1)            # 16 m mean slope at 4 m spacing
     rows, errors = [], []
-
-    def stats(x, y, r_m):
-        i, j = T.ij(x, y)
-        sl, d2 = window(hf.shape, i, j, int(r_m / PX_FINE))
-        disk = d2 * (PX_FINE / DX) ** 2 <= r_m * r_m
-        ss, hw = s16[sl][disk], hf[sl][disk]
-        dry = hw > 0.5
-        return dict(h=float(hf[i, j]), slope=float(ss[dry].mean()) if dry.any() else 0.0,
-                    rough=float((dry & (ss >= 0.04)).mean()), wet=float((hw < 0).mean()),
-                    dry=float(dry.mean()), d_sea=float(T.d_sea[T.cell(x, y)]))
-
     for t in towns:
-        st = stats(t["x"], t["y"], TOWN["r_fp"])
-        rows.append(dict(st, kind="town"))
-        where = f"town {t['name']} ({t['x']}, {t['y']})"
-        if st["h"] <= 0.5:
-            errors.append(f"{where}: not on dry land (h {st['h']:.2f})")
-        if not (st["rough"] <= TOWN["rough"] + 0.05 and st["dry"] >= TOWN["dry"] - 0.05 and st["slope"] < 0.05):
-            errors.append(f"{where}: footprint rough {st['rough']:.2f}, dry {st['dry']:.2f}, slope {st['slope']:.3f}")
-        if not T.main[T.cell(t["x"], t["y"])]:
-            errors.append(f"{where}: not road-connected to the mainland")
+        st, bad = site_check(T, t["x"], t["y"], "town")
+        rows.append(dict(st, kind="town", level=0))
+        errors += [f"town {t['name']} ({t['x']}, {t['y']}): {b}" for b in bad]
     for it in industries:
-        spec = INDUSTRIES[it["tag"]]
-        where = f"{it['tag']} ({it['x']}, {it['y']})"
-        if spec["water"]:
-            st = stats(it["x"], it["y"], spec["clear"])
-            rows.append(dict(st, kind=it["tag"]))
-            if not (st["h"] < 0 and st["wet"] == 1.0):
-                errors.append(f"{where}: h {st['h']:.1f}, only {st['wet'] * 100:.0f}% water within "
-                              f"{spec['clear']:.0f} m")
-            continue
-        r, lo, hi, core = CHECK[spec["rule"]]
-        st = stats(it["x"], it["y"], r)
-        rows.append(dict(st, kind=it["tag"]))
-        if st["h"] <= 0.5:
-            errors.append(f"{where}: not on dry land (h {st['h']:.2f})")
-        if not lo <= st["slope"] <= hi:
-            errors.append(f"{where}: footprint slope {st['slope']:.3f} outside {lo:.2f}-{hi:.2f}")
-        if spec["rule"] not in HILL_RULES + ("pasture",) and st["dry"] < 0.9:
-            errors.append(f"{where}: footprint only {st['dry'] * 100:.0f}% dry")
-        if core and stats(it["x"], it["y"], core[0])["slope"] > core[1]:
-            errors.append(f"{where}: core steeper than {core[1]:.2f}")
-        if not T.main[T.cell(it["x"], it["y"])]:
-            errors.append(f"{where}: not road-connected to the mainland")
+        st, bad = site_check(T, it["x"], it["y"], it["tag"], it["site"])
+        kind = it["tag"] + (" plateau" if it["site"] == "plateau" else "")
+        rows.append(dict(st, kind=kind, level=it["level"]))
+        errors += [f"{kind} ({it['x']}, {it['y']}): {b}" for b in bad]
     # spacing and chains
     for a in range(len(towns)):
         for b in range(a + 1, len(towns)):
@@ -784,6 +999,9 @@ def validate(T, towns, industries):
             dd = math.dist((it["x"], it["y"]), (t["x"], t["y"]))
             if dd < IND_GAP - DX:
                 errors.append(f"{it['tag']} only {dd:.0f} m from {t['name']}")
+        if INDUSTRIES[it["tag"]]["water"] and T.harbours:
+            if float(T.d_harbour[T.cell(it["x"], it["y"])]) < HARBOUR_GAP - DX:
+                errors.append(f"{it['tag']} ({it['x']}, {it['y']}) in the deep harbour basin")
     for a in range(len(industries)):
         for b in range(a + 1, len(industries)):
             A, B = industries[a], industries[b]
@@ -802,10 +1020,11 @@ def validate(T, towns, industries):
 
 
 def summary(rows, towns, industries):
-    log(f"\n{'type':<18}{'n':>3}  {'elev m min/mean/max':>21}  {'fp slope % mean/max':>20}"
-        f"  {'rough':>5}  {'d sea km':>11}  {'d town km':>9}")
+    log(f"\n{'type':<24}{'n':>3}  {'elev m min/mean/max':>21}  {'fp slope % mean/max':>20}"
+        f"  {'rough':>5}  {'d sea km':>11}  {'d town km':>9}  {'relax':>5}  {'rise m':>6}")
     tpos = np.array([(t["x"], t["y"]) for t in towns], float).reshape(-1, 2)
-    for k in ["town"] + list(INDUSTRIES):
+    kinds = ["town"] + [k for tag in INDUSTRIES for k in (tag, tag + " plateau")]
+    for k in kinds:
         R = [r for r in rows if r["kind"] == k]
         if not R:
             continue
@@ -815,11 +1034,16 @@ def summary(rows, towns, industries):
         ds = np.array([r["d_sea"] for r in R]) / 1000
         dt = "-"
         if k != "town" and len(tpos):
-            pts = np.array([(it["x"], it["y"]) for it in industries if it["tag"] == k], float)
+            pl = k.endswith(" plateau")
+            pts = np.array([(it["x"], it["y"]) for it in industries
+                            if it["tag"] == k.split()[0] and (it["site"] == "plateau") == pl], float)
             dmin = np.sqrt(((pts[:, None] - tpos[None]) ** 2).sum(-1)).min(1) / 1000
             dt = f"{dmin.min():.1f}-{dmin.max():.1f}"
-        log(f"{k:<18}{len(R):>3}  {h.min():>7.1f}/{h.mean():>6.1f}/{h.max():>6.1f}  "
-            f"{s.mean():>13.1f}/{s.max():>5.1f}  {ro.mean():>5.2f}  {ds.min():>5.2f}-{ds.max():<5.2f}  {dt:>9}")
+        lv = max(r["level"] for r in R)
+        rise = f"{np.mean([r['rise'] for r in R]):.0f}" if k.endswith(" plateau") else "-"
+        log(f"{k:<24}{len(R):>3}  {h.min():>7.1f}/{h.mean():>6.1f}/{h.max():>6.1f}  "
+            f"{s.mean():>13.1f}/{s.max():>5.1f}  {ro.mean():>5.2f}  {ds.min():>5.2f}-{ds.max():<5.2f}  {dt:>9}"
+            f"  {lv:>5}  {rise:>6}")
 
 
 # --------------------------------------------------------------------------
@@ -850,12 +1074,13 @@ def main():
     land_km2 = (~T.wet).sum() * DX * DX / 1e6
     log(f"  {T.n} px = {(T.n - 1) * PX_FINE / 1000:.2f} km, {T.nc} cells @ {DX:.0f} m; land {land_km2:.0f} km^2, "
         f"sea {T.sea.mean() * 100:.0f}%, river water {T.river.sum() * DX * DX / 1e6:.2f} km^2, "
-        f"flat land {T.flat.mean() * 100:.0f}%")
+        f"flat land {T.flat.mean() * 100:.0f}%, deep harbours {len(T.harbours)}")
     if args.towns > TOWN["density"] * land_km2:
         log(f"  warning: {args.towns} towns exceed the game's {TOWN['density']}/km^2 of land")
-    towns = place_towns(T, args.towns, rng)
+    reserved = reserve_plateaus(T, counts, rng)
+    towns = place_towns(T, args.towns, rng, [p[:2] for v in reserved.values() for p in v])
     log(f"towns: {len(towns)}")
-    industries = place_industries(T, towns, counts, rng)
+    industries, unplaced = place_industries(T, towns, counts, rng, reserved)
     need_count = town_needs(towns, set(count_by_tag(industries)), rng)
     log("town needs: " + ", ".join(f"{c} x{n}" for c, n in sorted(need_count.items())))
 
@@ -868,13 +1093,17 @@ def main():
 
     rows, errors = validate(T, towns, industries)
     summary(rows, towns, industries)
-    log(f"\nwritten: {lua}, {png}")
+    n_want = sum(v for v in counts.values())
+    log(f"\nplaced {len(towns)}/{args.towns} towns, {len(industries)}/{n_want} industries")
+    for tag, n, why in unplaced:
+        log(f"  not placed: {tag} x{n} - {why}")
+    log(f"written: {lua}, {png}")
     if errors:
         log("VALIDATION FAILED:\n  " + "\n  ".join(errors))
         sys.exit(1)
-    log("validation OK: water industries on open water with their clearance, land ones on dry, "
-        "road-connected land with their slope rules met, spacing kept, every input chain and town need "
-        "supplied")
+    log("validation OK: every site passes its 4 m check (water industries on open water with their "
+        "clearance, land ones on dry, road-connected land with their slope rules), spacing kept, every "
+        "input chain and town need supplied")
 
 
 if __name__ == "__main__":
