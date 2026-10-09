@@ -284,8 +284,8 @@ world scale*, so judge maps at their real size.
 - `tools/extract_game_files.py`: the game's zipped Lua/JSON to
   `out/game_files/` for reading.
 
-Test set for the user: `tf3_terrain.py --seed 17 --out out/vl4/s17`, then
-`place_towns_industries.py --map out/vl4/s17 --towns 20`; copy `heightmap`,
+Test set for the user: `tf3_terrain.py --seed 17 --out out/vl5/s17`, then
+`place_towns_industries.py --map out/vl5/s17 --towns 20`; copy `heightmap`,
 `biomes` + 3 layer masks and `towns_industries.lua` into the userdata
 folders as `claude_s17_*` (with approval). Import: create a **Tropical,
 Very Large 1:1** editor map with the **All industries** economy (the v7 test
