@@ -36,6 +36,23 @@ generator (`.gen.lua` + node tree) is explicitly **not** required.
 - **Meanders only on wide soft alluvium** (deltas, broad plains). In valleys
   confined by hills a river follows the valley with mild irregular wandering.
 - Water Level in the import is always **0 m** (the wiki's recommendation).
+- **Target size: Large 1:1 (3585 px, 14.3 km)**, the default `--size`.
+- **Seed 19 is the canonical map** (the user's favourite: distinct zones,
+  large open plains, plateaus that give a reason to climb). Keep its open
+  plains open; put some resources on plateau tops.
+- **Not flat**: South China is mostly hills ("eight parts mountain, one part
+  water, one part farmland"); flat land is deltas, coastal plains, paddy
+  valley floors and basins. The shipped TF3 maps have 21-39% of land steeper
+  than 40%, so ~25-30% is in character.
+- **A composite of real-world terrain provinces** is wanted, even if they do
+  not occur together: ranges concentrated in **one area** (with passes),
+  granite hill country, a red-bed **Danxia** mesa zone, **tower karst**
+  (Guilin/Li River) and karst islands (Ha Long Bay), ria coast, a delta.
+- **Silty coast, rare deep harbours**: shallow shelf, mouth bars; one (or
+  two) natural deep-water harbours per map. **Rivers are never deeper than
+  the bay they drain into**, and blend into the sea floor at the mouth.
+- **Industries for an "all industries" game** (paper mills etc. in the
+  tropics are fine); logical, terrain-aware placement; still no ports.
 
 ## TF3 facts (official wiki)
 
@@ -60,6 +77,27 @@ generator (`.gen.lua` + node tree) is explicitly **not** required.
   sits ~2.1 m below the water surface. Check in game with the navigable-waters
   data layer. Harbours need their landing area in navigable water and road
   access on land.
+
+### From the game files (read-only scan of the install, 2026-10-08)
+
+- No navigability depth constant exists in Lua/JSON/.mdl (engine-internal).
+  The shipped Deluxe maps (Emerald Shores tropical, Northern Gates, Redrock
+  Bends) store terrain as h = -100 + 0.05 v; water level 0; their rivers are
+  70-290 m wide and ~17 m deep, coasts reach ~5 m depth 20 m offshore.
+- Coordinates (verified on a game export): x = col*4 - half, y = half -
+  row*4, half = (N-1)*4/2; row 0 of the heightmap is north (+y).
+- Tropical climate: biomes 0-4 (ocean, coast, lowland, hills, interior) and
+  layers islands / mountains / volcano. Import: one grayscale Biomes image
+  (0-100% split into 5 equal intervals; we write interval centres, 16-bit)
+  plus black/white layer masks, PNG or TGA, 1/8/16-bit, from userdata
+  `biomes`. Biomes drive tree types, materials and industry preferences.
+- towns_industries import (userdata `towns_industries`, Lua `function data()
+  return {industries = {...}, towns = {...}} end`): industries have
+  fileName "::/industries/<tag>/<tag>.con", tag, onWater, position, angle;
+  water industries: fishing_grounds, oil_platform, sand_excavator. Town
+  generation: max 0.2 towns/km^2, `allowInRoughTerrain = false`; main
+  street connections bridge at most 250 m.
+- Track slopes: standard 8.5% buildable / 13% max; fields tolerate 0.7.
 
 ## Pipeline (`tf3_terrain.py` -> `tf3map/pipeline.py`)
 

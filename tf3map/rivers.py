@@ -14,6 +14,27 @@ SEA_RUN = 300.0     # the centreline starts this far (m) out to sea from the coa
 HEAD_RUN = 400.0    # ... and ends this far past the head of the wet reach
 
 
+def _cut_loops(ys, xs, dx, r_m, ratio):
+    """Indices of a path with its loops cut off: wherever the path returns
+    within r_m of an earlier point after travelling more than `ratio` times
+    the straight distance, it takes the shortcut (an oxbow cutoff). D8 paths
+    over near-flat valley floors wander and hook; true meanders are added
+    later where the floodplain is wide."""
+    pts = np.column_stack([ys, xs]).astype(np.float64)
+    s = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(ys), np.diff(xs)))])
+    tree = cKDTree(pts)
+    keep, i = [], 0
+    while i < len(pts):
+        keep.append(i)
+        nb = np.array(tree.query_ball_point(pts[i], r_m / dx), int)
+        nb = nb[nb > i + 1]
+        if nb.size:
+            d = np.hypot(*(pts[nb] - pts[i]).T)
+            nb = nb[s[nb] - s[i] > ratio * np.maximum(d, 1.0)]
+        i = int(nb.max()) if nb.size else i + 1
+    return np.array(keep)
+
+
 def select_rivers(h, ocean, A, rcv, dxc, P):
     """The largest rivers that reach the sea (mouths at least river_sep
     apart), each traced up its main stem. Returns a list of dicts with the
@@ -39,6 +60,8 @@ def select_rivers(h, ocean, A, rcv, dxc, P):
             path.append(c)
         path = np.array(path)
         ys, xs = np.divmod(path, nc)
+        keep = _cut_loops(ys, xs, dxc, P.get("river_loop_r", 160.0), P.get("river_loop_ratio", 2.5))
+        path, ys, xs = path[keep], ys[keep], xs[keep]
         s = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(ys), np.diff(xs)) * dxc)])
         if s[-1] < P["river_min_len"]:
             continue
@@ -170,7 +193,8 @@ def river_centerline(r, rng, P):
     k = r["s"] <= s_end
     # axis smoothing grows with the meander wavelength so that the axis
     # curves gently compared with the meander amplitude
-    sig = max(P["river_smooth"], P.get("meander_axis_smooth", 0.25) * lam_k * float(np.median(base_width(r["A"][k]))))
+    sig = min(max(P["river_smooth"], P.get("meander_axis_smooth", 0.25) * lam_k * float(np.median(base_width(r["A"][k])))),
+              P.get("river_smooth_max", 100.0))
     pad = 3.0 * sig
     k = r["s"] <= s_end + pad
     ys = r["ys"][k] * float(UPSAMPLE)
@@ -319,6 +343,7 @@ def carve_rivers(h, ocean, rivers, rng, P):
     mark = np.zeros(h.shape, bool)
     idx_map = np.full(h.shape, -1, np.int32)
     attr, rid = [], []          # per centreline sample: bed, bank, core, run; river index
+    mouths = []                 # per river: mouth pixel (y, x) and water width there (m)
     sea = []
     base = 0
     for i, r in enumerate(rivers):
@@ -345,6 +370,7 @@ def carve_rivers(h, ocean, rivers, rng, P):
         bed = np.minimum(bed, 0.0) * t + min(sea_bed, -0.3) * (1.0 - t)
         attr.append(np.column_stack((bed, bank, core, run)))
         rid.append(np.full(len(s), i))
+        mouths.append((cy, cx, float(width[0])))
         iy = np.clip(np.round(y).astype(int), 0, n - 1)
         ix = np.clip(np.round(x).astype(int), 0, n - 1)
         idx_map[iy, ix] = base + np.arange(len(s))
@@ -368,6 +394,32 @@ def carve_rivers(h, ocean, rivers, rng, P):
     hn = h[near]
     out = h.copy()
     out[near] = np.minimum(hn, prof)
+
+    # Open each mouth into the sea like a funnel: close the gap between the
+    # river's water and the sea around the mouth (instead of a rounded cap
+    # touching narrow ria water at one point); the new water takes the
+    # depth of the water around it.
+    for (cy, cx, w) in mouths:
+        rr = int((1.5 * w + 120.0) / PX_FINE)
+        y0, y1, x0, x1 = max(0, cy - rr), min(n, cy + rr + 1), max(0, cx - rr), min(n, cx + rr + 1)
+        win = out[y0:y1, x0:x1]
+        wet = win < 0
+        rad = max(2, int(0.5 * w / PX_FINE))
+        disk = np.hypot(*np.mgrid[-rad:rad + 1, -rad:rad + 1]) <= rad
+        closed = ndimage.binary_closing(np.pad(wet, rad), structure=disk)[rad:-rad, rad:-rad]
+        yy, xx = np.mgrid[y0:y1, x0:x1]
+        add = closed & ~wet & (np.hypot(yy - cy, xx - cx) <= rr)
+        # small land patches the funnel now encloses go under water too
+        enclosed = ndimage.binary_fill_holes(wet | add) & ~(wet | add)
+        lab, nl = ndimage.label(enclosed)
+        if nl:
+            sizes = ndimage.sum(np.ones_like(lab), lab, index=np.arange(1, nl + 1))
+            add |= np.isin(lab, np.where(sizes < 6 * disk.sum())[0] + 1)
+        if add.any():
+            num = ndimage.gaussian_filter(np.where(wet, win, 0.0), rad)
+            den = ndimage.gaussian_filter(wet.astype(np.float64), rad)
+            fill = np.minimum(num / np.maximum(den, 1e-6), -0.3)
+            win[add] = np.minimum(win[add], fill[add])
 
     # every carved below-0 pixel must be connected (8-way) to the open sea
     lab, nl = ndimage.label((out < 0) | ocean, structure=np.ones((3, 3)))

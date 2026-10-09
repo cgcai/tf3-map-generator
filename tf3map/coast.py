@@ -159,6 +159,36 @@ def build_delta(h, ocean, river, rng, dxc, P):
         ocean &= ~cut
         delta |= cut
 
+    # The river's course across the new plain: the shortest way from the old
+    # mouth to the open sea, cut a little below the plain and falling all
+    # the way, so the drainage follows it straight to the delta front
+    # instead of wandering round the old bay's outline.
+    dseeds = [c for c in [(hy + dy) * nc + (hx + dx) for dy in (-1, 0, 1) for dx in (-1, 0, 1)]
+              if 0 <= c < nc * nc and delta.ravel()[c]]
+    front = delta & ndimage.binary_dilation(ocean, structure=np.ones((3, 3)))
+    if dseeds and front.any():
+        g2 = sea_geodesic(delta, np.zeros(delta.shape), np.array(dseeds, np.int64), dxc, 1.0)
+        gf = np.where(front, g2, np.inf)
+        k = int(np.argmin(gf))
+        if np.isfinite(gf.flat[k]):
+            path = []
+            py, px = divmod(k, nc)
+            for _ in range(4 * nc):
+                path.append((py, px))
+                best = (g2[py, px], py, px)
+                for ddy in (-1, 0, 1):
+                    for ddx in (-1, 0, 1):
+                        qy, qx = py + ddy, px + ddx
+                        if 0 <= qy < nc and 0 <= qx < nc and g2[qy, qx] < best[0]:
+                            best = (g2[qy, qx], qy, qx)
+                if best[1:] == (py, px):
+                    break
+                py, px = best[1], best[2]
+            path = path[::-1]                          # from the old mouth to the front
+            K = max(len(path) - 1, 1)
+            for i, (py, px) in enumerate(path):
+                z_p = P["fp_mouth"] - 0.2 - (P["fp_mouth"] - P["delta_z_front"] + 0.1) * i / K
+                h[py, px] = min(h[py, px], z_p)
     return h, ocean, delta
 
 
@@ -211,9 +241,11 @@ def seabed(h, ocean, rivers, px, P):
         my, mx = r["ys"][0] * UPS_C, r["xs"][0] * UPS_C
         score[np.hypot(yy * s - my, xx * s - mx) * px < 2500.0] = 0.0
     sites = []
-    for _ in range(P["n_harbours"]):
+    for i in range(P["n_harbours"]):
         j = int(np.argmax(score))
-        if score.flat[j] < P["harbour_min_shelter"]:
+        # the best site is always taken (every map gets one deep harbour);
+        # further ones only if they are genuinely sheltered
+        if score.flat[j] < (0.1 if i == 0 else P["harbour_min_shelter"]):
             break
         cy, cx = divmod(j, oc.shape[1])
         sites.append((cx * s, cy * s))
