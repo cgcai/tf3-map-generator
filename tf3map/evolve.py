@@ -25,11 +25,14 @@ def evolve(h, ocean, U, K, kd, G, s_c, dxc, steps, dt, a_c, pinned=None, floor=N
     nsub = max(1, int(math.ceil(coef.max() / 0.2)))
     coef = (coef / nsub).astype(np.float64)
     h = h.astype(np.float64).copy()
+    # without deposition the implicit solve is exact in one pass; the
+    # sediment-flux iterations only matter when G > 0
+    n_iter = 3 if Gf.any() else 1
     for s in range(steps):
         hf, order, no = priority_flood(h.ravel(), ocf, nc, nc, 1e-4)
         assert no == nc * nc, "unreachable cells"
         rcv, dr, A = flow_routing(hf, ocf, order, nc, nc, dxc)
-        erode_deposit(hf, fxf, order, rcv, dr, A, Kf, Uf, Gf, dt, 0.5, a_c, dxc * dxc, 3)
+        erode_deposit(hf, fxf, order, rcv, dr, A, Kf, Uf, Gf, dt, 0.5, a_c, dxc * dxc, n_iter)
         hn = hf.reshape(nc, nc)
         diffuse(hn, fixed, coef, nsub)
         slope_limit(hn, fixed, sc2, dxc)
