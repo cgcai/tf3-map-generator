@@ -7,7 +7,7 @@ PARAMS = {
     "paleo_sea": 0.12,     # share of the map that is sea before the rise
     "sea_strip": 900.0,    # open sea along the whole sea edge is at least ~this wide (m)
     "frac_low": 0.35,      # share of paleo land in lowland basins
-    "frac_mtn": 0.12,      # share of paleo land in the ranges
+    "frac_mtn": 0.10,      # share of paleo land in the ranges
     "basin_amp": 0.35,     # how strongly hill massifs/basins break up the inland trend
     "u_low": 1.0e-5,       # uplift (m/yr) of the lowland basins
     "u_hill": 6.0e-5,
@@ -29,6 +29,7 @@ PARAMS = {
     "s_c_fine_deg": 38.0,
     "dt_fine": 3000.0,
     "steps_fine": 6,
+    "G_fine": 0.0,         # no deposition at 4 m: on flats it piles up along straight D8 paths
     "gully_d0": 3.0,       # gullies cut at most d0 + d_slope * slope metres
     "gully_d_slope": 30.0, # below the coarse surface ...
     "gully_d_max": 20.0,   # ... and never more than this
@@ -70,4 +71,5 @@ PARAMS = {
     "fill_max": 14.0,
     "fill_blend": 0.7,     # footslope blend height, in fill depths
     "fill_relief": 0.4,    # fill at most this share of the local valley depth
+    "fill_relax": 60,      # smoothing iterations on the filled floors
 }

@@ -96,9 +96,11 @@ def generate(args, P):
                              P["fill_exp"], P["fill_max"], P["fill_blend"])
     hc = hv.reshape(nc, nc)
     filled = filled.reshape(nc, nc)
-    # soften the seams where fills of neighbouring valleys meet
-    coef = np.where(filled > 0, 0.2, 0.0)
-    diffuse(hc, ocean_c | pinned | delta_c, coef, 8)
+    # relax the filled floors to a smooth surface between the hillsides and
+    # the rivers: removes the steps where fills of neighbouring valleys meet
+    # (a harmonic surface has no pits, so drainage is unaffected)
+    coef = np.where(filled > 0, 0.24, 0.0)
+    diffuse(hc, ocean_c | pinned | delta_c | (filled <= 0), coef, P["fill_relax"])
     flat_c = np.maximum(filled, (pinned | delta_c).astype(np.float64))
     log(f"valley floors: {(filled > 0.99).mean() * 100:.0f}% of the map filled")
     if args.debug:
@@ -152,7 +154,7 @@ def generate(args, P):
     # surface, so the macro landform (peaks, main valleys) stays as evolved
     floor = h - np.clip(P["gully_d0"] + P["gully_d_slope"] * slope_s, 0.0, P["gully_d_max"])
     floor[ocean] = -1e9
-    h, _, _, _ = evolve(h, ocean, np.zeros_like(h), Kf, P["kd_fine"], P["G"],
+    h, _, _, _ = evolve(h, ocean, np.zeros_like(h), Kf, P["kd_fine"], P["G_fine"],
                         math.tan(math.radians(P["s_c_fine_deg"])), PX_FINE, P["steps_fine"], P["dt_fine"],
                         0.0, floor=floor, label="fine incision")
     del Kf, floor, slope_s

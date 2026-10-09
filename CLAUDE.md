@@ -8,111 +8,149 @@ generator (`.gen.lua` + node tree) is explicitly **not** required.
 ## Ground rules
 
 - Python dependencies go in the project venv `.venv/` only. Never `pip install`
-  into the global interpreter. Setup (Windows):
-  `py -m venv .venv` → `.venv\Scripts\activate` → `pip install -r requirements.txt`
+  into the global interpreter. Run everything with `.venv\Scripts\python.exe`.
+  Setup (Windows): `py -m venv .venv`, then
+  `.venv\Scripts\python.exe -m pip install -r requirements.txt`.
 - Generated outputs go in `out/` (git-ignored). Commit code, docs and small
   preview JPEGs only, never heightmaps.
+- Commit at meaningful milestones with clear messages.
+- Prefer wall-clock speed: run seeds in parallel (`tools/contact_sheet.py`) and
+  hand independent work (research, self-contained modules) to subagents.
 
-## TF3 heightmap import facts
+## Design direction (from the user)
 
-Source: TF3 wiki, Map Editor page (`gamemanual:gamemodes:mapeditor`).
+- **Tropical biome, modelled on the South China coast** (eastern Guangdong /
+  southern Fujian: Shantou and the Han River delta, Xiamen, Hong Kong):
+  ria coast with drowned valleys, bays and steep granite islands; a flat
+  deltaic plain where the main river enters its drowned valley; flat paddy
+  valley floors between steep, densely gullied hills; NE-SW ranges of
+  ~800-1100 m parallel to the coast.
+- **One map edge is open sea**, and **all water is one connected body**
+  (navigability starts with connectivity).
+- **No dredged or graded approaches by default.** Rivers and coasts keep
+  their natural depths; part of the game is the player dredging channels and
+  choosing where to cut passes.
+- **Meanders only on wide soft alluvium** (deltas, broad plains). In valleys
+  confined by hills a river follows the valley with mild irregular wandering.
+- Water Level in the import is always **0 m** (the wiki's recommendation).
 
-- 1 pixel = 4 × 4 m. The file must be a `.png`, ideally 16-bit grayscale. It
-  goes in the `heightmaps` folder of the TF3 userdata directory (the Map Editor
-  import dialog has a button that opens that folder).
-- Import dialog fields: **Minimum Height** (the height of black pixels),
-  **Maximum Height** (white pixels) and **Water Level**.
-- **Water is one flat plane across the whole map.** The wiki recommends 0 m.
-  So every river, lake or sea must be terrain carved below 0 m. Anything
-  above 0 is dry land, and any closed pit below 0 floods.
-- Map sizes: Very Large 1:1 = 16,384 m = **4097 px**. Smaller sizes are
-  1025, 2049 and so on. These come from community sources plus the "same sizes
-  as TF2" statement; I couldn't load the wiki's `gamemanual:mapsizes` page, so
-  check the exact TF3 table there.
-- Optional extras: biome masks can be imported too. The easiest way to learn
-  their format is to generate a vanilla map and export with "Biomes Data" on.
-  Towns, industries and the road network can be generated in the Map Editor
-  after the heightmap import.
+## TF3 facts (official wiki)
 
-## Pipeline (`tf3_terrain.py`)
+- Heightmap import (`gamemanual:gamemodes:mapeditor`): 16-bit grayscale PNG
+  in the userdata `heightmaps` folder; fields Minimum Height (black), Maximum
+  Height (white), Water Level (recommended 0). Water is **one flat plane**:
+  every river, lake or sea is terrain below 0 m; any closed pit below 0 floods.
+- Climate (Temperate / Subarctic / Dry / Tropical) is chosen when the editor
+  map is created and cannot be changed later. So: create a **Tropical** map of
+  the matching size, then import the heightmap. Biome masks can be imported
+  (Biomes tab, userdata `biomes` folder), but their file format is not
+  documented; export a vanilla map with "Biomes Data" to learn it.
+- Map sizes (`gamemanual:mapsizes`, 1 px = corner of a 4 x 4 m square, so N px
+  covers (N-1) x 4 m): Tiny* 1025 (4.1 km), Small 2049 (8.2 km), Medium 2817
+  (11.3 km), Large 3585 (14.3 km), **Very Large 4097 (16.4 km)**, Huge* 5121.
+  (*experimental, needs `experimentalMapFeatures`.) Non-square formats exist
+  (e.g. Very Large 1:2 = 2817 x 5633).
+- Navigability (`gamemanual:management:statisticsdatalayers`,
+  `modding:vehicles:types`): a per-water-cell state, water "deep enough and not
+  obstructed by low bridges"; ships route only through connected navigable
+  water. **No depth or width threshold is documented.** A ship-lane example
+  sits ~2.1 m below the water surface. Check in game with the navigable-waters
+  data layer. Harbours need their landing area in navigable water and road
+  access on land.
 
-1. **Layout** on a coarse grid (16 m/px):
-   - land/sea from a gradient plus domain-warped noise, with small islands and
-     inland seas removed
-   - an uplift field running from coastal plain to hills to ridged mountain
-     belts
-   - rock erodibility from warped strata
-2. **Landscape evolution:**
-   - implicit stream-power incision (Braun & Willett 2013, n = 1, m = 0.5)
-     using priority-flood and D8 routing
-   - linear hillslope diffusion
-   - a threshold-slope (talus) pass
-   - drainage networks and ridgelines come out of the simulation, not out of
-     noise
-3. **Upsample** to 4 m/px with cubic interpolation, then add slope-scaled
-   detail noise.
-4. **Fine erosion:** particle hydraulic erosion (numba), then thermal erosion.
-5. **TF3 water handling:**
-   - a continental shelf for the sea
-   - a minimum height for land so coasts stay above water
-   - lower courses of large rivers carved below 0 m, tapering upstream
-   - isolated below-zero pits filled
-6. **Export:**
-   - `*_heightmap.png` (16-bit)
-   - `*_settings.json` with the import Min/Max/Water values and slope stats
-   - `*_preview.png` and `*_preview_crop.png` (centre, 4 m/px)
-   - with `--debug`: intermediate stage previews
+## Pipeline (`tf3_terrain.py` -> `tf3map/pipeline.py`)
 
-Hot loops are numba `@njit(cache=True)`. Timing on 2 cloud cores: about 6 s
-for `--size 1025` and about 75 s for `--size 4097`. Iterate at 1025 or 2049.
+Package layout: `params.py` (all tunables, overridable with
+`--set key=value`), `layout.py`, `evolve.py`, `coast.py`, `rivers.py`,
+`kernels.py` (numba), `noise.py`, `render.py`, `pipeline.py`.
 
-## Status: work in progress, the look is not right yet
+1. **Paleo layout** (16 m/px coarse grid, `layout.py`): open sea pinned along
+   one map edge (`sea_strip`) plus a smooth paleo coastline; lowland basins
+   vs granite hill massifs, and ranges, from anisotropic noise stretched
+   along a structural trend parallel to the coast; zone shares by quantile
+   (`frac_low`, `frac_mtn`). Uplift, erodibility (strata along the trend, soft
+   basins), per-zone diffusivity.
+2. **Landscape evolution** graded to the paleo coast (`evolve.py`): priority-
+   flood + D8, implicit stream power with deposition (Yuan et al. 2019 xi-q
+   model, `G`), linear diffusion, isotropic threshold-slope limit (16-direction
+   chamfer Lipschitz clamp).
+3. **Sea-level rise** (`coast.transgress`): sea rises until `--water` of the
+   map floods (bounded by `slr_min/max`), using the depression-filled surface,
+   so all flooded water is connected. Lower valleys become rias and islands.
+4. **Delta + rivers**: the largest river fills its drowned valley/bay with a
+   flat plain (`build_delta`, geodesic distance through the water); bays the
+   delta closes off silt up too. Drainage is then re-routed and the major
+   rivers picked (`select_rivers`), each with a graded floodplain profile.
+5. **Evolution after the rise** with river corridors pinned to the graded
+   profiles and deltas held.
+6. **Valley floors** (`kernels.valley_fill`): alluvial fill by drainage area,
+   capped by local relief, then relaxed to a smooth harmonic surface.
+7. **Upsample to 4 m**, light detail noise; the sea is the 0 m contour
+   (`sea_from_contour`, largest water body; corner-only sea links opened first
+   so narrow rias survive).
+8. **Fine incision at 4 m**: a short stream-power + diffusion run cuts gullies
+   along the real drainage; cut depth bounded by `gully_*` below the coarse
+   surface; flats get zero erodibility and no deposition (`G_fine = 0`).
+   Particle (droplet) erosion is optional (`--drops`, default 0).
+9. **Water**: sea shelf, small land floor, rivers carved below 0 m
+   (`rivers.carve_rivers`: natural depth 4 m at the mouth shallowing to 1.5 m,
+   meanders only where the floodplain is wide, guaranteed connection to the
+   sea), isolated pits filled.
+10. **Export**: `*_heightmap.png`, `*_settings.json` (import settings, slope
+    shares, rivers, non-default params), `*_preview.png`, `*_preview_crop.png`
+    (centre 4 km at 4 m/px); `--debug` adds stage previews and a pre-incision
+    dump.
 
-Two iterations so far. Previews are in `docs/iterations/`.
+Timing on this machine (Core Ultra 9 285H, 16 cores): ~100-110 s per 4097
+map; six seeds in parallel ~3 min. A 1025 or 2049 map is a *different world
+scale* (4 or 8 km with the same relief), so judge the 16 km map at 4097.
 
-- **v1** (`kd = 0.004`, no channel threshold), file `v1_too_rough_4km.jpg`:
-  - good dendritic drainage
-  - but every square metre is a ridge or a gully, like eroded badlands
-  - 45% of land is steeper than 40% slope, and only 2% is under 3%
-  - no plains to build on
-- **v2**, the current code (`kd = 0.04`, channel threshold `a_c = 0.12 km²`,
-  31° threshold slope during evolution plus 40 thermal iterations after
-  rescaling), file `v2_too_smooth_16km.jpg`. It overcorrected:
-  - the lowlands are featureless smooth blobs with no drainage texture
-  - the high ground shows flat, brownish plateau tops
-  - there are short linear "scratch" artifacts at a few coastline spots
-  - slopes: 27% of land < 3%, 62% < 8%, 7.7% > 40%
-- **Rivers barely exist** (0.05 km² of water). The carving only triggers where
-  the valley floor is below `--river-height` (14 m), and most valleys sit
-  higher than that. This is the biggest realism gap.
+### Tools
 
-### Hypotheses to check
+`tools/contact_sheet.py --tag NAME --seeds 3 7 11 19 5 23 --jobs 6 [-- --set k=v]`
+runs seeds in parallel and writes `out/sheets/NAME.png` (tiles with slope and
+river stats, targets coloured) and `NAME.json`. `--image crop` shows the 4 m
+crops, `--reuse` skips finished seeds.
 
-- The plateaus may come from:
-  - `mtn` uplift being clipped and saturated at 1, which gives broad
-    uniform-uplift blocks
-  - large hillslopes (`a_c` = 469 coarse cells) rounding into domes under
-    strong diffusion
-  - the post-scaling thermal pass
-  Inspect `out/*_dbg1_evolved.png` (coarse result) to see which.
-- The right `kd` is probably around 0.008–0.015. Could also make diffusion
-  weaker in high-uplift zones.
-- Rivers need a graded long profile that reaches 0 m at the coast. Options:
-  - pin trunk channels to a concave profile toward sea level after evolution
-  - give the coastal plain near-zero uplift so trunks stay low
-  - carve trunks first and let the terrain evolve around them
+## Iterations
 
-### Next steps
+Previews in `docs/iterations/`.
 
-1. Tune evolution parameters at `--size 1025 --debug`. Compare against the v1
-   and v2 previews.
-2. Fix the rivers so a few major rivers hold water well inland, with a wide
-   floodplain where they're carved.
-3. Check playability on the slope histogram. Rough targets, adjustable:
-   - at least 30% of land under 3% slope
-   - under 10% steeper than 40%
-   - continuous low corridors between regions
-4. Generate a 4097 map, import it in TF3 (Min/Max from `_settings.json`,
-   Water 0) and check the coastlines, rivers and artifacts in game.
-5. Optional: export biome masks (forest, rock, etc.) from slope, height and
-   moisture.
+- **v1** (`kd = 0.004`, no channel threshold): badlands everywhere, 2% of land
+  under 3% slope.
+- **v2** (`kd = 0.04`, `a_c = 0.12 km^2`, 31 deg talus, rescaling): smooth blobs,
+  plateau tops, coast scratches, rivers barely exist (0.05 km^2 of water).
+- **v3** (temperate, in commit e28796a): erosion-deposition, chamfer slope
+  limit, zoned uplift, graded pinned rivers, valley fill. Rivers held water
+  ~10 km inland. Findings:
+  - The v2 "plateaus" and lacy uplift came from the **domain warp**: warp
+    fields without a short-wavelength cutoff fold over and shred every field.
+    Band-limit them (`lmin` ~1.5 km).
+  - A hard channel threshold `a_c` gives pillow hills with funnel pits at
+    channel heads; a D8-receiver slope limit gives staircase facets. Use
+    `a_c = 0` and the isotropic chamfer limit.
+  - Particle erosion with a high `min_slope` carves long straight gullies on
+    flats (the v2 coast scratches).
+- **v4** (tropical, current): paleo landscape + sea-level rise + delta, 4 m
+  incision, edge-pinned sea. `v4_tropical_16km.jpg`. Six seeds (3 5 7 11 19
+  23): 46-52% of land under 3% slope, ~12% over 40%, peaks 770-1100 m, 2-3
+  rivers holding 1.1-1.4 km^2 of water connected to the sea. Findings:
+  - The 4 m incision must be depth-bounded, or it re-cuts the main valleys to
+    base level and planes peaks down (900 m -> 550 m).
+  - Deposition at 4 m piles up along straight D8 flow paths on flats; fill
+    levels of adjacent valleys leave steps. Hence `G_fine = 0` and relaxing
+    the filled floors.
+  - A delta can close a bay into a lagoon that then drains nowhere; such
+    water must silt up (or be connected) and rivers re-selected afterwards.
+
+## Next steps
+
+1. Import a 4097 map into a **Tropical** Very Large editor map (Min/Max from
+   `_settings.json`, Water 0). Check in game: the navigable-waters layer on the
+   rivers and bays (river depth 4 m at the mouth to 1.5 m upstream, unknown
+   game threshold), coast and delta look, any artifacts, town placement.
+2. Steep land is ~12% (target < 10%); `frac_mtn` lowers it.
+3. Optional: biome masks (forest on steep slopes, paddy/farmland on flats,
+   mangroves on the delta front) once the mask format is known.
+4. Optional: GPU offload of the fine stage (FFT, droplets, distance
+   transforms) if run time matters; evolution itself is sequential.
