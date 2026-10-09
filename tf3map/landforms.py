@@ -31,7 +31,7 @@ def danxia(h, zone, ocean, dx, P, seed=0, trend=0.0):
 def danxia_blocks(h, zone, ocean, dx, P, seed, trend):
     """Danxia mesas as at Danxiashan: massive red-sandstone blocks with flat
     or gently domed tops and sheer walls 100-200 m high, standing on flat
-    valley floors and split by narrow, straight gorges along two joint sets.
+    valley floors and split by narrow gorges along two joint sets.
     Footprints come from the smoothed hill mass of the zone (broad blocks,
     not every interfluve), cut by the joints and cleaned of slivers; each
     block gets its own wall height; the ground between blocks drops towards
@@ -51,20 +51,29 @@ def danxia_blocks(h, zone, ocean, dx, P, seed, trend):
     nz = spectral_noise(n, rng, beta=2.5, lmax=1500 / dx, lmin=250 / dx)
     F = rel / relmax + P.get("danxia_noise", 0.18) * nz
     mesa = (F > P.get("danxia_frac", 0.45)) & (w > 0.5) & (rel > P.get("danxia_min_rel", 25.0))
-    # two joint sets, roughly along and across the structural trend; each
-    # gorge runs for a while and stops (noise-gated), slightly irregular
+    # two joint sets, roughly along and across the structural trend, whose
+    # direction drifts across the zone; each gorge wanders, varies in width,
+    # runs a few hundred metres to a kilometre and dies out
     yy, xx = np.mgrid[0:n, 0:n] * dx
-    wy = spectral_noise(n, rng, beta=3.0, lmax=1200 / dx, lmin=300 / dx) * P.get("danxia_joint_wobble", 35.0)
+    zy, zx = (np.array(ndimage.center_of_mass(w > 0.5)) * dx) if (w > 0.5).any() else (n * dx / 2, n * dx / 2)
+    yr, xr = yy - zy, xx - zx
+    turn = spectral_noise(n, rng, beta=3.0, lmax=3500 / dx, lmin=1200 / dx) * P.get("danxia_joint_turn", 0.35)
     gorge = np.zeros_like(mesa)
-    for k, (ang, sp) in enumerate(((trend + rng.uniform(-0.2, 0.2), P.get("danxia_joint_sp", 900.0)),
-                                   (trend + np.pi / 2 + rng.uniform(-0.25, 0.25), 1.2 * P.get("danxia_joint_sp", 900.0)))):
-        u = xx * math.cos(ang) + yy * math.sin(ang) + wy + rng.uniform(0, sp)
-        d = np.abs((u / sp) % 1.0 - 0.5) * sp                          # distance from the joint line (m), ...
-        d = 0.5 * sp - d                                               # ... lines at u = k sp
-        gate = spectral_noise(n, rng, beta=2.5, lmax=2500 / dx, lmin=400 / dx) > -0.3
-        gorge |= (d < 0.5 * P.get("danxia_gorge_w", 50.0)) & gate
+    for ang, sp in ((trend + rng.uniform(-0.2, 0.2), P.get("danxia_joint_sp", 900.0)),
+                    (trend + np.pi / 2 + rng.uniform(-0.25, 0.25), 1.2 * P.get("danxia_joint_sp", 900.0))):
+        wob = spectral_noise(n, rng, beta=2.6, lmax=1000 / dx, lmin=200 / dx) * P.get("danxia_joint_wobble", 90.0)
+        a = ang + turn
+        u = xr * np.cos(a) + yr * np.sin(a) + wob + rng.uniform(0, sp)
+        d = 0.5 * sp - np.abs((u / sp) % 1.0 - 0.5) * sp                # distance from the nearest joint (m)
+        gw = P.get("danxia_gorge_w", 50.0) * np.clip(
+            1.0 + 0.4 * spectral_noise(n, rng, beta=2.5, lmax=800 / dx, lmin=200 / dx), 0.5, 1.6)
+        gate = spectral_noise(n, rng, beta=2.5, lmax=1200 / dx, lmin=300 / dx) > 0.0
+        gorge |= (d < 0.5 * gw) & gate
     mesa &= ~gorge
-    mesa = ndimage.binary_opening(mesa, structure=np.ones((3, 3)), iterations=2)
+    # weathered outlines: rounded corners, no grid-aligned edges
+    mesa = ndimage.gaussian_filter(mesa.astype(np.float32), 2.0) > 0.5
+    rr = np.hypot(*np.mgrid[-2:3, -2:3]) <= 2.0
+    mesa = ndimage.binary_opening(mesa, structure=rr)
     lab, nl = ndimage.label(mesa)
     if nl == 0:
         return h

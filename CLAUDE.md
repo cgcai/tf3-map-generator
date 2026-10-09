@@ -390,6 +390,14 @@ Previews in `docs/iterations/`.
   3 %, blended into the floor, not into hillsides), so the river fades out
   in a shallow pool.
 
+- **v12**: the game paints the dry headwater bowl as one big beach (sand
+  within 30-55 m of water); the bowl helps nothing in game (pending: taper
+  the river to a point, no dry continuation). Danxia blocks read as
+  rectangles (straight joint gorges crossing at right angles, square
+  opening): joint directions now drift (+-20 deg over ~3.5 km), gorges
+  wander ~90 m, vary in width and die out within ~1 km, block outlines are
+  rounded (smoothed mask, disk opening).
+
 ## Next steps
 
 1. In game (v9, seed 37): river banks (rock vs sand), navigability of the 1.3-2.4 m

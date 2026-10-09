@@ -28,6 +28,8 @@ PARAMS = {
     "danxia_frac": 0.45,   # blocks: footprint threshold on the relative smoothed hill mass ...
     "danxia_noise": 0.18,  # ... perturbed by this much noise
     "danxia_joint_sp": 900.0,  # joint gorge spacing (m) ...
+    "danxia_joint_wobble": 90.0,  # ... their wander (m) and the drift of the joint direction (rad)
+    "danxia_joint_turn": 0.35,
     "danxia_gorge_w": 50.0,    # ... and width (m)
     "danxia_min_area": 0.06e6, # smallest block (m^2)
     "danxia_dome": 0.15,   # share of the hill relief kept on the block tops
