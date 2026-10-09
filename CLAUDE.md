@@ -260,15 +260,26 @@ world scale*, so judge maps at their real size.
   runs seeds in parallel and writes `out/sheets/NAME.png` (tiles with slope
   and river stats, targets coloured) and `NAME.json`. `--image crop` shows
   the 4 m crops, `--reuse` skips finished seeds.
-- `tools/place_towns_industries.py --map PREFIX [--towns N] [--seed S]`
+- `tools/place_towns_industries.py --map PREFIX [--towns N] [--seed S]
+  [--industries raw|starter|all | --all-industries] [--check FILE.lua]`
   writes `PREFIX_towns_industries.lua` (editor import) and
-  `PREFIX_placement.png`: terrain-aware towns and all industries, no ports,
-  self-validating.
+  `PREFIX_placement.png`: towns at geographic sites (+ upland villages) up
+  to --towns (a cap), the editor's town-connection MST checked buildable,
+  terrain- and route-aware industries, no ports, self-validating. Default
+  `raw`: only input-free industries (the game spawns processors as it
+  develops: industryDevelopment.spawnIndustries, a processor needs its
+  requiredIndustryTags on the map); `all` places every chain. Town needs:
+  1 commercial + 1 industrial, tier 0, as the game starts every town
+  (more only at levels 5/7/9/11 after deliveries).
+  Industry names cannot be imported (the editor's record has position,
+  angle, onWater, fileName, tag); the game names them "<random town from
+  the map's name list> <type>", so pick the Chinese name list when
+  creating the editor map. The log/PNG suggest "<nearest town> <type>".
 - `tools/extract_game_files.py`: the game's zipped Lua/JSON to
   `out/game_files/` for reading.
 
-Test set for the user: `tf3_terrain.py --seed 17 --out out/vl/s17`, then
-`place_towns_industries.py --map out/vl/s17 --towns 20`; copy `heightmap`,
+Test set for the user: `tf3_terrain.py --seed 17 --out out/vl4/s17`, then
+`place_towns_industries.py --map out/vl4/s17 --towns 20`; copy `heightmap`,
 `biomes` + 3 layer masks and `towns_industries.lua` into the userdata
 folders as `claude_s17_*` (with approval). Import: create a **Tropical,
 Very Large 1:1** editor map with the **All industries** economy (the v7 test
