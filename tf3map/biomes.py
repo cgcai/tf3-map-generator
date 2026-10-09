@@ -11,28 +11,31 @@ their interval, which also matches a reading as index +-0.5.
 """
 import numpy as np
 from PIL import Image
-from scipy import ndimage
+
+from . import xp
 
 N_BIOMES = 5
 COLORS = np.array([[40, 80, 140], [222, 205, 140], [130, 180, 90], [40, 120, 50], [130, 110, 95]], np.uint8)
 
 
+@xp.stage
 def biome_maps(h, ocean, mtn, plat, px, P):
     """Biome index (0-4) and layer masks at game resolution from the final
     heights, the sea mask and the (upsampled) mountain and red-bed zones."""
+    X = xp.np
+    h, ocean, mtn, plat = (xp.dev(a) for a in (h, ocean, mtn, plat))
     water = h < 0
-    gy, gx = np.gradient(ndimage.gaussian_filter(h, 2.0), px)
-    slope = np.hypot(gx, gy)
-    d_sea = ndimage.distance_transform_edt(~ocean) * px
+    gy, gx = X.gradient(xp.gaussian_filter(h, 2.0), px)
+    slope = X.hypot(gx, gy)
+    d_sea = xp.edt(~ocean) * px
     land = ~water
     # land outside the largest landmass is island
-    lab, n = ndimage.label(land, structure=np.ones((3, 3)))
-    islands = np.zeros_like(land)
+    lab, n = xp.label(land)
+    islands = X.zeros_like(land)
     if n > 1:
-        sizes = ndimage.sum(np.ones_like(lab), lab, index=np.arange(1, n + 1))
-        islands = land & (lab != int(np.argmax(sizes)) + 1)
+        islands = land & (lab != int(X.argmax(xp.label_sizes(lab, n))) + 1)
 
-    b = np.full(h.shape, 3, np.uint8)                                       # hills: rainforest
+    b = X.full(h.shape, 3, np.uint8)                                        # hills: rainforest
     low = (h < P["biome_low_h"]) | ((slope < 0.06) & (h < 2.5 * P["biome_low_h"]))
     b[low] = 2                                                              # lowland, valley floors
     b[(h < P["biome_coast_h"]) & (d_sea < P["biome_coast_d"])] = 1          # coast: beach, palms, mangroves
@@ -41,7 +44,8 @@ def biome_maps(h, ocean, mtn, plat, px, P):
     # rock: mountain crags and the red-bed cliffs
     rock = land & (((mtn > 0.4) & (slope > 0.6)) | (h > P["biome_rock_h"])
                    | ((plat > 0.3) & (slope > 1.0)))
-    return b, {"islands": islands, "mountains": rock, "volcano": np.zeros_like(land)}
+    return xp.host(b), {"islands": xp.host(islands), "mountains": xp.host(rock),
+                        "volcano": np.zeros(b.shape, bool)}
 
 
 def write_biomes(prefix, b, layers):

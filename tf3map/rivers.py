@@ -6,6 +6,7 @@ import numpy as np
 from scipy import ndimage, special
 from scipy.spatial import cKDTree
 
+from . import xp
 from .common import PX_FINE, UPSAMPLE, log
 from .kernels import main_donor
 from .noise import smoothstep
@@ -271,8 +272,7 @@ def _reach_sea(y, x, s, width, L_w, ocean, sea, P, name):
         return y, x, s, width, s[0]
     if not hit.any():
         if not sea:
-            d, ind = ndimage.distance_transform_edt(~ocean, return_indices=True)
-            sea.extend([d, ind[0], ind[1]])
+            sea.extend(_nearest_sea(ocean))
         d, oy, ox = sea
         # leave where the sea is close, ahead rather than behind, near the mouth
         gy, gx = -np.gradient(ndimage.gaussian_filter1d(y, 4.0)), -np.gradient(ndimage.gaussian_filter1d(x, 4.0))
@@ -308,6 +308,12 @@ def _reach_sea(y, x, s, width, L_w, ocean, sea, P, name):
         c = np.nonzero(hit)[0]
     j = c.max() if c.size else 0
     return y[j:], x[j:], s[j:], width[j:], s[j]
+
+@xp.stage
+def _nearest_sea(ocean):
+    """Distance (px) to the nearest sea pixel and its row and column."""
+    d, ind = xp.edt(~xp.dev(ocean), return_indices=True)
+    return xp.host(d), xp.host(ind[0]), xp.host(ind[1])
 
 def carve_rivers(h, ocean, rivers, rng, P):
     """Cut the wet reaches below the 0 m water plane: a channel with a flat
@@ -353,11 +359,20 @@ def carve_rivers(h, ocean, rivers, rng, P):
     del sea
     if not attr:
         return h, 0
-    attr = np.concatenate(attr)
-    rid = np.concatenate(rid)
-    d, (jy, jx) = ndimage.distance_transform_edt(~mark, return_indices=True)
-    k = idx_map[jy, jx]
-    del jy, jx, mark, idx_map
+    return _carve(h, ocean, mark, idx_map, np.concatenate(attr), np.concatenate(rid), len(rivers))
+
+@xp.stage
+def _carve(h, ocean, mark, idx_map, attr, rid, n_rivers):
+    """Carve the channel cross-sections around the marked centreline pixels
+    (idx_map: their sample index into attr = bed, bank, core, run; rid:
+    river per sample) and check the water is connected to the sea."""
+    X = xp.np
+    h = xp.dev(h)
+    ocean = xp.dev(ocean)
+    attr = xp.dev(attr)
+    d, (jy, jx) = xp.edt(~xp.dev(mark), return_indices=True)
+    k = xp.dev(idx_map)[jy, jx]
+    del jy, jx
     d *= PX_FINE
     near = d < (attr[:, 2] + attr[:, 3])[k] + PX_FINE
     kn = k[near]
@@ -367,29 +382,35 @@ def carve_rivers(h, ocean, rivers, rng, P):
     del d
     hn = h[near]
     out = h.copy()
-    out[near] = np.minimum(hn, prof)
+    out[near] = X.minimum(hn, prof)
 
     # every carved below-0 pixel must be connected (8-way) to the open sea
-    lab, nl = ndimage.label((out < 0) | ocean, structure=np.ones((3, 3)))
-    to_sea = np.bincount(lab[ocean], minlength=nl + 1) > 0
+    lab, nl = xp.label((out < 0) | ocean)
+    to_sea = X.bincount(lab[ocean], minlength=nl + 1) > 0
     to_sea[0] = False
     carved = (prof < hn) & (prof < 0) & ~ocean[near]
     cut = carved & ~to_sea[lab[near]]
-    for i in range(len(rivers)):
-        m = rid[kn] == i
+    rk = xp.dev(rid)[kn]
+    for i in range(n_rivers):
+        m = rk == i
         if (cut & m).any():
-            log(f"  WARNING: river {i}: {(cut & m).sum() * PX_FINE ** 2 / 1e6:.3f} of "
-                f"{(carved & m).sum() * PX_FINE ** 2 / 1e6:.3f} km^2 of carved water not connected to the sea")
+            log(f"  WARNING: river {i}: {int((cut & m).sum()) * PX_FINE ** 2 / 1e6:.3f} of "
+                f"{int((carved & m).sum()) * PX_FINE ** 2 / 1e6:.3f} km^2 of carved water not connected to the sea")
     n_wet = int(((out < 0) & ~ocean).sum())
-    return out, n_wet
+    return xp.host(out), n_wet
 
 def fill_isolated_water(h, ocean):
+    """Water (h < 0) not connected (8-way) to the sea is filled to 0.3 m.
+    On the active backend (returns a backend array)."""
+    X = xp.np
+    h = xp.dev(h)
+    ocean = xp.dev(ocean)
     water = h < 0
-    lab, n = ndimage.label(water, structure=np.ones((3, 3)))
+    lab, n = xp.label(water)
     if n == 0:
         return h
-    touches = np.zeros(n + 1, bool)
-    touches[np.unique(lab[ocean & water])] = True
+    touches = X.zeros(n + 1, bool)
+    touches[X.unique(lab[ocean & water])] = True
     touches[0] = False
     iso = water & ~touches[lab]
     h = h.copy()

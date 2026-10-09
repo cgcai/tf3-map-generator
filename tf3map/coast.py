@@ -12,6 +12,7 @@ import numpy as np
 from numba import njit
 from scipy import ndimage
 
+from . import xp
 from .kernels import DD, DX, DY, _pop, _push, priority_flood
 from .common import UPSAMPLE as UPS_C
 from .noise import smoothstep, spectral_noise
@@ -50,23 +51,25 @@ def open_diagonals(ocean):
     return ocean
 
 
+@xp.stage
 def sea_from_contour(h, min_island=0.01e6, px=4.0):
     """The sea at game resolution: everything below 0 m connected to the
     largest water body. Land specks smaller than min_island (m^2) are sunk.
     Returns the (possibly modified) heights and the sea mask."""
-    water = h < 0
-    lab, n = ndimage.label(water, structure=np.ones((3, 3)))
+    X = xp.np
+    hd = xp.dev(h)
+    water = hd < 0
+    lab, n = xp.label(water)
     if n == 0:
-        return h, water
-    sizes = ndimage.sum(np.ones_like(lab), lab, index=np.arange(1, n + 1))
-    ocean = lab == (int(np.argmax(sizes)) + 1)
-    lab, n = ndimage.label(~ocean, structure=np.ones((3, 3)))
-    sizes = ndimage.sum(np.ones_like(lab), lab, index=np.arange(1, n + 1))
-    specks = np.isin(lab, np.where(sizes < min_island / px ** 2)[0] + 1)
+        return h, xp.host(water)
+    ocean = lab == (int(X.argmax(xp.label_sizes(lab, n))) + 1)
+    lab, n = xp.label(~ocean)
+    small = X.concatenate([X.zeros(1, bool), xp.label_sizes(lab, n) < min_island / px ** 2])
+    specks = small[lab]
     if specks.any():
-        h = np.where(specks, np.minimum(h, -0.5), h)
+        hd = X.where(specks, X.minimum(hd, -0.5), hd)
         ocean |= specks
-    return h, ocean
+    return xp.host(hd), xp.host(ocean)
 
 
 def transgress(h, ocean_p, sea_frac, P):
@@ -164,14 +167,15 @@ def build_delta(h, ocean, river, rng, dxc, P):
 
 def _shelter(land, r_cells, n_dir=16):
     """Share of directions in which land lies within r_cells (map edges
-    count as open sea)."""
+    count as open sea). On the active backend."""
+    X = xp.np
     ny, nx = land.shape
     pad = r_cells + 1
-    L = np.pad(land, pad, constant_values=False)
-    hits = np.zeros((ny, nx), np.int32)
+    L = X.pad(xp.dev(land), pad, constant_values=False)
+    hits = X.zeros((ny, nx), np.int32)
     for k in range(n_dir):
         a = 2 * np.pi * k / n_dir
-        hit = np.zeros((ny, nx), bool)
+        hit = X.zeros((ny, nx), bool)
         for t in range(2, r_cells + 1, 2):
             dy = int(round(t * np.sin(a)))
             dx = int(round(t * np.cos(a)))
@@ -180,6 +184,7 @@ def _shelter(land, r_cells, n_dir=16):
     return hits / n_dir
 
 
+@xp.stage
 def seabed(h, ocean, rivers, px, P):
     """Natural sea floor of a silty South China coast: shallow everywhere,
     a little deeper off rocky shores, shallow bars off river mouths (the
@@ -187,24 +192,27 @@ def seabed(h, ocean, rivers, px, P):
     are rare: up to n_harbours sheltered bays among rocky headlands get a
     deep basin and a deep channel to open water. Returns new heights and
     the harbour sites (x, y in fine pixels)."""
+    X = xp.np
     n = h.shape[0]
-    d, (iy, ix) = ndimage.distance_transform_edt(ocean, return_indices=True)
+    ocean_d = xp.dev(ocean)
+    hd = xp.dev(h)
+    d, (iy, ix) = xp.edt(ocean_d, return_indices=True)
     d *= px
-    land = ~ocean
-    gy, gx = np.gradient(ndimage.gaussian_filter(np.where(land, h, 0.0), 40.0 / px), px)
-    rock = smoothstep(0.08, 0.35, np.hypot(gx, gy)[iy, ix])
+    land = ~ocean_d
+    gy, gx = X.gradient(xp.gaussian_filter(X.where(land, hd, 0.0), 40.0 / px), px)
+    rock = smoothstep(0.08, 0.35, X.hypot(gx, gy)[iy, ix])
     del iy, ix, gy, gx
-    depth = (P["shelf_z0"] + P["shelf_near"] * (1.0 - np.exp(-d / P["shelf_near_len"]))
-             + P["shelf_far"] * (1.0 - np.exp(-d / P["shelf_far_len"]))
-             + P["shelf_rock"] * rock * (1.0 - np.exp(-d / 60.0)))
-    out = np.where(ocean, -depth, h)
+    depth = (P["shelf_z0"] + P["shelf_near"] * (1.0 - X.exp(-d / P["shelf_near_len"]))
+             + P["shelf_far"] * (1.0 - X.exp(-d / P["shelf_far_len"]))
+             + P["shelf_rock"] * rock * (1.0 - X.exp(-d / 60.0)))
+    out = X.where(ocean_d, -depth, hd)
 
     # deep-water harbours, chosen on a 16 m grid
     s = 4
     oc = ocean[::s, ::s]
-    dc = d[::s, ::s]
-    rk = rock[::s, ::s]
-    shel = _shelter(~oc, int(2500.0 / (px * s)))
+    dc = xp.host(d[::s, ::s])
+    rk = xp.host(rock[::s, ::s])
+    shel = xp.host(_shelter(~oc, int(2500.0 / (px * s))))
     score = np.where(oc & (dc > 30.0) & (dc < 500.0), shel * (0.4 + 0.6 * rk), 0.0)
     yy, xx = np.mgrid[0:oc.shape[0], 0:oc.shape[1]]
     for r in rivers:                                   # not in front of river mouths
@@ -219,9 +227,9 @@ def seabed(h, ocean, rivers, px, P):
         sites.append((cx * s, cy * s))
         score[np.hypot(yy - cy, xx - cx) * px * s < 4000.0] = 0.0
     if not sites:
-        return out, sites
+        return xp.host(out), sites
     basin_c = np.zeros_like(oc)
-    base_c = depth[::s, ::s]
+    base_c = xp.host(depth[::s, ::s])
     for cx, cy in sites:
         g = sea_geodesic(oc, np.zeros(oc.shape), np.array([(cy // s) * oc.shape[1] + cx // s], np.int64),
                          px * s, 1.0)
@@ -247,7 +255,7 @@ def seabed(h, ocean, rivers, px, P):
     basin = np.kron(basin_c, np.ones((s, s), bool))[:n, :n]
     basin = np.pad(basin, ((0, n - basin.shape[0]), (0, n - basin.shape[1])), mode='edge') & ocean
     # blend the deep water in softly: a trough, not a dredged trench
-    w = smoothstep(0.05, 0.6, ndimage.gaussian_filter(basin.astype(np.float32), 90.0 / px))
-    deep_h = -P["harbour_depth"] * (1.0 - np.exp(-d / 25.0))
-    out = np.where(ocean, np.minimum(out, out + w * (deep_h - out)), out)
-    return out, sites
+    w = smoothstep(0.05, 0.6, xp.gaussian_filter(basin.astype(np.float32), 90.0 / px))
+    deep_h = -P["harbour_depth"] * (1.0 - X.exp(-d / 25.0))
+    out = X.where(ocean_d, X.minimum(out, out + w * (deep_h - out)), out)
+    return xp.host(out), sites

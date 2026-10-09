@@ -10,7 +10,10 @@ generator (`.gen.lua` + node tree) is explicitly **not** required.
 - Python dependencies go in the project venv `.venv/` only. Never `pip install`
   into the global interpreter. Run everything with `.venv\Scripts\python.exe`.
   Setup (Windows): `py -m venv .venv`, then
-  `.venv\Scripts\python.exe -m pip install -r requirements.txt`.
+  `.venv\Scripts\python.exe -m pip install -r requirements.txt`; optionally
+  `-r requirements-gpu.txt` (CuPy + CUDA 12 wheels) for the GPU backend.
+  GPU dependencies stay out of `requirements.txt`: the CPU path must work
+  without CuPy.
 - Generated outputs go in `out/` (git-ignored). Commit code, docs and small
   preview JPEGs only, never heightmaps.
 - Commit at meaningful milestones with clear messages.
@@ -65,7 +68,20 @@ generator (`.gen.lua` + node tree) is explicitly **not** required.
 
 Package layout: `params.py` (all tunables, overridable with
 `--set key=value`), `layout.py`, `evolve.py`, `coast.py`, `rivers.py`,
-`kernels.py` (numba), `noise.py`, `render.py`, `pipeline.py`.
+`kernels.py` (numba), `noise.py`, `render.py`, `pipeline.py`, `xp.py`
+(optional GPU backend).
+
+**GPU backend** (`xp.py`): with CuPy installed (`requirements-gpu.txt`) the
+4 m array stages run on the GPU: upsampling + detail noise, sea floor, land
+floor, river carving, pit filling, biomes, stats and the full-size preview.
+Stages are `@xp.stage` functions with host arrays in and out (device memory
+freed after each; out of memory -> the stage is redone on the CPU); inside
+them `xp.np` / `xp.nd` are cupy / cupyx.scipy.ndimage. Numba kernels and all
+coarse-grid work stay on the CPU, so the coarse stages are bit-identical
+either way; final heights differ by < 0.1 m at a few pixels (float
+rounding). `--cpu` or `TF3_GPU=0` forces the CPU, which reproduces the
+pre-GPU outputs bit for bit. Stages must not draw from `rng` (a CPU redo
+would shift the stream): draw white noise outside, as `white_noise` does.
 
 1. **Paleo layout** (16 m/px coarse grid, `layout.py`): open sea pinned along
    one map edge (`sea_strip`) plus a smooth paleo coastline; lowland basins
@@ -104,9 +120,12 @@ Package layout: `params.py` (all tunables, overridable with
     (centre 4 km at 4 m/px); `--debug` adds stage previews and a pre-incision
     dump.
 
-Timing on this machine (Core Ultra 9 285H, 16 cores): ~100-110 s per 4097
-map; six seeds in parallel ~3 min. A 1025 or 2049 map is a *different world
-scale* (4 or 8 km with the same relief), so judge the 16 km map at 4097.
+Timing on this machine (Core Ultra 9 285H, 16 cores, RTX 5070 Laptop): 3585
+map ~57 s on the CPU, ~47 s with the GPU backend; 4097 ~73 s / ~61 s; six
+3585 seeds in parallel ~72 s / ~61 s. What remains is the numba kernels:
+coarse evolution ~23-32 s, 4 m incision ~16-22 s (priority-flood about
+half). A 1025 or 2049 map is a *different world scale* (4 or 8 km with the
+same relief), so judge the 16 km map at 4097.
 
 ### Tools
 
@@ -155,5 +174,8 @@ Previews in `docs/iterations/`.
 2. Steep land is ~12% (target < 10%); `frac_mtn` lowers it.
 3. Optional: biome masks (forest on steep slopes, paddy/farmland on flats,
    mangroves on the delta front) once the mask format is known.
-4. Optional: GPU offload of the fine stage (FFT, droplets, distance
-   transforms) if run time matters; evolution itself is sequential.
+4. GPU offload of the 4 m array stages is done (`xp.py`). Tried and dropped:
+   GPU diffusion (bit-identical, but saves only ~0.05 s per step after the
+   transfers) and a Jacobi-style GPU slope limit (needs ~75 sweeps, slower
+   than the CPU chamfer pass). Further speed must come from the numba
+   kernels (priority-flood, flow routing, erode_deposit).

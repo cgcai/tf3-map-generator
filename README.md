@@ -16,13 +16,25 @@ py -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
+Optional, with an NVIDIA GPU: the 4 m array stages (upsampling, noise, sea
+floor, rivers, biomes, previews) run on the GPU through CuPy, about 17% off
+a run (4097: ~73 s -> ~61 s). No CUDA Toolkit needed, only the driver:
+
+```
+.venv\Scripts\python.exe -m pip install -r requirements-gpu.txt
+```
+
+Without it, or with `--cpu` (or `TF3_GPU=0`), everything runs on the CPU. The
+log says which backend is used. The first GPU run at each map size compiles
+kernels (~10 s, cached afterwards).
+
 ## Generate a map
 
 ```
 .venv\Scripts\python.exe tf3_terrain.py --seed 3 --size 4097 --out out\seed3
 ```
 
-`--size 4097` is a Very Large 1:1 map (16.4 km); a run takes about two minutes.
+`--size 4097` is a Very Large 1:1 map (16.4 km); a run takes about a minute.
 Other options: `--water` (sea share), `--drops` (extra droplet erosion),
 `--debug` (stage previews) and `--set key=value` to override any parameter in
 `tf3map/params.py`.

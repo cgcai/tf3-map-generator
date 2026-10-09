@@ -8,12 +8,13 @@ import numpy as np
 from PIL import Image
 from scipy import ndimage
 
+from . import xp
 from .common import PX_FINE, UPSAMPLE, log
 from .evolve import evolve
 from .kernels import priority_flood, flow_routing, valley_fill, diffuse, hydraulic
 from .landforms import danxia
 from .layout import make_layout
-from .noise import spectral_noise, smoothstep, brush
+from .noise import white_noise, shape_noise, smoothstep, brush
 from .params import PARAMS
 from .render import colorize, dbg_crop, write_png16
 from .biomes import biome_maps, write_biomes
@@ -21,8 +22,72 @@ from .coast import transgress, build_delta, finish_river, open_diagonals, sea_fr
 from .rivers import select_rivers, river_corridors, carve_rivers, fill_isolated_water
 
 
+@xp.stage
+def upsample(n, hc, flat_c, K, plat, mtn, w_det, w_rid, k_ratio):
+    """Coarse grid -> 4 m: cubic heights plus slope-scaled detail noise
+    (shaped from the white-noise fields w_det, w_rid), bilinear zone fields.
+    Returns heights, flat-floor weight, erodibility (x k_ratio), red-bed and
+    mountain zones and the smoothed slope."""
+    X = xp.np
+    # the noise first: its FFTs need the most scratch memory
+    det = shape_noise(w_det, n, beta=2.3, lmax=500 / PX_FINE, lmin=1.2)
+    rid = 1.0 - X.abs(shape_noise(w_rid, n, beta=2.0, lmax=250 / PX_FINE, lmin=1.5))
+    nc = hc.shape[0]
+    gi = xp.dev(np.linspace(0, nc - 1, n))
+    co = X.empty((2, n, n))
+    co[0] = gi[:, None]
+    co[1] = gi[None, :]
+    h = xp.map_coordinates(hc, co, order=3)
+    fpw = X.clip(xp.map_coordinates(flat_c, co, order=1), 0.0, 1.0)
+    Kf = xp.host(xp.map_coordinates(K, co, order=1) * k_ratio)
+    plat_f = xp.host(X.clip(xp.map_coordinates(plat, co, order=1), 0.0, 1.0))
+    mtn_f = xp.host(X.clip(xp.map_coordinates(mtn, co, order=1), 0.0, 1.0))
+    del co
+    gy, gx = X.gradient(h, PX_FINE)
+    slope = X.hypot(gx, gy)
+    del gy, gx
+    slope_s = xp.gaussian_filter(slope, 6)
+    del slope
+    amp = (0.25 + 9.0 * X.clip(slope_s, 0, 0.9)) * (1.0 - 0.8 * fpw)
+    h += amp * (0.6 * det + 0.8 * (rid - 0.5) * X.clip(slope_s * 2.5, 0, 1))
+    return xp.host(h), xp.host(fpw), Kf, plat_f, mtn_f, xp.host(slope_s)
+
+
+@xp.stage
+def land_floor(h, ocean):
+    """Land stays at least 0.3 m above the water plane, 0.8 m from 250 m
+    inland, so coasts do not flood."""
+    X = xp.np
+    oc = xp.dev(ocean)
+    hd = xp.dev(h)
+    floor = X.minimum(0.3 + 0.002 * (xp.edt(~oc) * PX_FINE), 0.8)
+    return xp.host(X.where(oc, hd, X.maximum(hd, floor)))
+
+
+@xp.stage
+def finish_water(h, ocean):
+    """Fill isolated pits below 0 m, smooth slightly, fill again."""
+    oc = xp.dev(ocean)
+    h = fill_isolated_water(xp.dev(h), oc)
+    h = fill_isolated_water(xp.gaussian_filter(h, 0.6), oc)
+    return xp.host(h)
+
+
+@xp.stage
+def land_stats(h):
+    """Share of land under 3% / 8% and over 40% slope, and the median land height."""
+    X = xp.np
+    h = xp.dev(h)
+    land = h >= 0
+    gy, gx = X.gradient(h, PX_FINE)
+    s = X.hypot(gx, gy)[land]
+    shares = [round(float((s < 0.03).mean()), 3), round(float((s < 0.08).mean()), 3),
+              round(float((s > 0.40).mean()), 3)]
+    return shares, round(float(X.median(h[land])), 1)
+
+
 def generate(args, P):
-    """Run the whole pipeline; `args` carries seed, size, water, drops, out, debug."""
+    """Run the whole pipeline; `args` carries seed, size, water, drops, out, debug (and cpu)."""
     if os.path.dirname(args.out):
         os.makedirs(os.path.dirname(args.out), exist_ok=True)
     n = args.size
@@ -31,6 +96,8 @@ def generate(args, P):
     dxc = PX_FINE * UPSAMPLE
     rng = np.random.default_rng(args.seed)
     log(f"seed {args.seed}: {n}x{n} px = {(n - 1) * PX_FINE / 1000:.1f} km; coarse grid {nc}x{nc} @ {dxc:.0f} m")
+    cpu = getattr(args, "cpu", False)
+    xp.prewarm(cpu)         # the coarse stages run on the CPU meanwhile
 
     # 1. paleo-landscape layout
     ocean_p, U, K, h0, zones = make_layout(nc, rng, dxc, P)
@@ -123,24 +190,14 @@ def generate(args, P):
     ocean_c = open_diagonals(ocean_c)
     hc = np.where(ocean_c, np.minimum(hc, -P["ria_min_depth"]), hc)
 
-    # 7. upsample + detail; the coastline is the 0 m contour of the terrain
-    gi = np.linspace(0, nc - 1, n)
-    yy, xx = np.meshgrid(gi, gi, indexing='ij')
-    h = ndimage.map_coordinates(hc, [yy, xx], order=3, mode='nearest', prefilter=True)
-    fpw = np.clip(ndimage.map_coordinates(flat_c, [yy, xx], order=1, mode='nearest'), 0.0, 1.0)
-    Kf = ndimage.map_coordinates(K, [yy, xx], order=1, mode='nearest') * (P["k_fine"] / P["k"])
-    plat_f = np.clip(ndimage.map_coordinates(zones["plat"], [yy, xx], order=1, mode='nearest'), 0.0, 1.0)
-    mtn_f = np.clip(ndimage.map_coordinates(zones["mtn"], [yy, xx], order=1, mode='nearest'), 0.0, 1.0)
-    del yy, xx
-    gy, gx = np.gradient(h, PX_FINE)
-    slope = np.hypot(gx, gy)
-    del gy, gx
-    slope_s = ndimage.gaussian_filter(slope, 6)
-    det = spectral_noise(n, rng, beta=2.3, lmax=500 / PX_FINE, lmin=1.2)
-    rid = 1.0 - np.abs(spectral_noise(n, rng, beta=2.0, lmax=250 / PX_FINE, lmin=1.5))
-    amp = (0.25 + 9.0 * np.clip(slope_s, 0, 0.9)) * (1.0 - 0.8 * fpw)
-    h += amp * (0.6 * det + 0.8 * (rid - 0.5) * np.clip(slope_s * 2.5, 0, 1))
-    del det, rid, slope, amp
+    # 7. upsample + detail; the coastline is the 0 m contour of the terrain.
+    # The 4 m array work from here on runs on the GPU if there is one.
+    log(f"backend: {xp.init(cpu)}")
+    w_det = white_noise(n, rng)
+    w_rid = white_noise(n, rng)
+    h, fpw, Kf, plat_f, mtn_f, slope_s = upsample(n, hc, flat_c, K, zones["plat"], zones["mtn"],
+                                                  w_det, w_rid, P["k_fine"] / P["k"])
+    del w_det, w_rid
     h, ocean = sea_from_contour(h, px=PX_FINE)
     log(f"upsampled + detail; sea {ocean.mean() * 100:.0f}%")
     if args.debug:
@@ -182,14 +239,9 @@ def generate(args, P):
     # 5. water
     h, harbours = seabed(h, ocean, rivers, PX_FINE, P)
     log(f"sea floor: {len(harbours)} natural deep-water harbour(s)")
-    d_land = ndimage.distance_transform_edt(~ocean) * PX_FINE
-    floor = np.minimum(0.3 + 0.002 * d_land, 0.8)
-    h = np.where(ocean, h, np.maximum(h, floor))
-    del d_land, floor
+    h = land_floor(h, ocean)
     h, n_wet = carve_rivers(h, ocean, rivers, rng, P)
-    h = fill_isolated_water(h, ocean)
-    h = ndimage.gaussian_filter(h, 0.6)
-    h = fill_isolated_water(h, ocean)
+    h = finish_water(h, ocean)
     n_wet = int(((h < 0) & ~ocean).sum())
     log(f"water: rivers {n_wet * PX_FINE ** 2 / 1e6:.2f} km^2 of open water inland")
 
@@ -199,8 +251,7 @@ def generate(args, P):
     png = f"{args.out}_heightmap.png"
     write_png16(png, h, lo, hi)
     land = h >= 0
-    gy, gx = np.gradient(h, PX_FINE)
-    s = np.hypot(gx, gy)[land]
+    shares, median = land_stats(h)
     stats = {
         "file": png,
         "size_px": n,
@@ -209,10 +260,8 @@ def generate(args, P):
         "import_settings": {"Minimum Height": lo, "Maximum Height": hi, "Water Level": 0},
         "land_fraction": round(float(land.mean()), 3),
         "height_m": {"min": round(float(h.min()), 1), "max": round(float(h.max()), 1),
-                     "land_median": round(float(np.median(h[land])), 1)},
-        "land_slope_share": {"<3%": round(float((s < 0.03).mean()), 3),
-                             "<8%": round(float((s < 0.08).mean()), 3),
-                             ">40%": round(float((s > 0.40).mean()), 3)},
+                     "land_median": median},
+        "land_slope_share": dict(zip(("<3%", "<8%", ">40%"), shares)),
         "river_water_km2": round(n_wet * PX_FINE ** 2 / 1e6, 2),
         "deep_harbours_xy_m": [[round(x * PX_FINE - (n - 1) * PX_FINE / 2), round((n - 1) * PX_FINE / 2 - y * PX_FINE)]
                                for x, y in harbours],

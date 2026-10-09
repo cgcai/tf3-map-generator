@@ -1,0 +1,11 @@
+# Optional GPU backend (tf3map/xp.py): CuPy for CUDA 12 plus the CUDA
+# runtime, NVRTC and cuFFT as pip wheels, so no CUDA Toolkit install is
+# needed (only an NVIDIA driver). RTX 50xx (Blackwell) needs CUDA >= 12.8
+# components. Install on top of requirements.txt:
+#   .venv\Scripts\python.exe -m pip install -r requirements-gpu.txt
+# Without these packages, or with TF3_GPU=0 / --cpu, everything runs on the
+# CPU. Tested: cupy-cuda12x 14.2.0 with the CUDA 12.9 wheels.
+cupy-cuda12x>=14.0
+nvidia-cuda-runtime-cu12>=12.8
+nvidia-cuda-nvrtc-cu12>=12.8
+nvidia-cufft-cu12>=11.3.3

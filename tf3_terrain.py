@@ -41,6 +41,7 @@ def main():
                     help="override entries of PARAMS (tf3map/params.py), e.g. --set kd=0.02 n_rivers=2")
     ap.add_argument("--out", default="out/tf3_map", help="output path prefix")
     ap.add_argument("--debug", action="store_true", help="write previews of intermediate stages")
+    ap.add_argument("--cpu", action="store_true", help="do not use the GPU (same as env TF3_GPU=0)")
     args = ap.parse_args()
     P = dict(PARAMS)
     P.update(parse_set(args.set))

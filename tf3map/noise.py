@@ -2,7 +2,9 @@
 import math
 
 import numpy as np
-from scipy import fft, ndimage
+from scipy import ndimage
+
+from . import xp
 
 
 def spectral_noise(n, rng, beta=2.0, lmin=None, lmax=None, pad=1.0, aniso=None):
@@ -11,26 +13,41 @@ def spectral_noise(n, rng, beta=2.0, lmin=None, lmax=None, pad=1.0, aniso=None):
     pad > 1 generates a larger periodic field and crops it (hides tiling).
     aniso = (angle, ratio) stretches features `ratio` times longer along
     `angle` (radians, 0 = +x axis), e.g. for ranges with a structural trend."""
+    white = white_noise(n, rng, pad)
+    with xp.cpu(not xp.big(white)):      # coarse fields stay on the CPU
+        return xp.host(shape_noise(white, n, beta, lmin, lmax, aniso))
+
+
+def white_noise(n, rng, pad=1.0):
+    """The white-noise field that spectral_noise filters (draws from rng)."""
     m = int(math.ceil(n * pad))
-    white = rng.standard_normal((m, m)).astype(np.float32)
-    F = fft.rfft2(white, workers=-1)
-    fy = np.fft.fftfreq(m)[:, None]
-    fx = np.fft.rfftfreq(m)[None, :]
+    return rng.standard_normal((m, m)).astype(np.float32)
+
+
+def shape_noise(white, n, beta=2.0, lmin=None, lmax=None, aniso=None):
+    """spectral_noise from its white-noise field, on the active backend
+    (returns a backend array)."""
+    X = xp.np
+    m = white.shape[0]
+    F = xp.rfft2(xp.dev(white))
+    fy = xp.dev(np.fft.fftfreq(m))[:, None]
+    fx = xp.dev(np.fft.rfftfreq(m))[None, :]
     if aniso is not None:
         a, ratio = aniso
         fu = fx * math.cos(a) + fy * math.sin(a)      # frequency along the trend
         fv = -fx * math.sin(a) + fy * math.cos(a)
-        f = np.sqrt((fu * ratio) ** 2 + fv * fv)
+        f = X.sqrt((fu * ratio) ** 2 + fv * fv)
     else:
-        f = np.sqrt(fx * fx + fy * fy)
+        f = X.sqrt(fx * fx + fy * fy)
     f[0, 0] = 1.0
     amp = f ** (-beta / 2.0)
     if lmax is not None:      # suppress wavelengths longer than lmax
-        amp *= 1.0 - np.exp(-(f * lmax) ** 4)
+        amp *= 1.0 - X.exp(-(f * lmax) ** 4)
     if lmin is not None:      # suppress wavelengths shorter than lmin
-        amp *= np.exp(-(f * lmin) ** 2)
+        amp *= X.exp(-(f * lmin) ** 2)
     amp[0, 0] = 0.0
-    out = fft.irfft2(F * amp, s=(m, m), workers=-1)[:n, :n]
+    del f
+    out = xp.irfft2(F * amp, s=(m, m))[:n, :n]
     out = out - out.mean()
     out /= out.std() + 1e-12
     return out
