@@ -95,8 +95,9 @@ generator (`.gen.lua` + node tree) is explicitly **not** required.
   with `heightmaps\`, `biomes\`, `towns_industries\` (imports and game
   exports), `save_maps\` (editor maps), `crash_dump\stdout.txt` (game log).
   Copy test sets there only after the user approves, with `claude` in every
-  file name (sets so far: `claude_s19_*`; next: `claude_s17_*`). The shell tools refuse deletions
-  under `Program Files`; give the user the path instead.
+  file name (current set: `claude_s17_*`, Very Large; older sets removed).
+  Verify copies by hash. Deleting there also needs approval; PowerShell's
+  Remove-Item is blocked under `Program Files`, Git Bash `rm` works.
 - **Wiki**: `https://wiki.transportfever3.com/doku.php?id=<page>` (pages
   `gamemanual:...`, `modding:...`).
 
