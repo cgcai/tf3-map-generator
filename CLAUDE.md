@@ -42,14 +42,16 @@ generator (`.gen.lua` + node tree) is explicitly **not** required.
   towns** (`--towns 20`; the game's own default there would be 21). A seed
   gives a different landscape at each size (the noise is drawn on the map
   grid), so seeds must be re-chosen when the size changes.
-- **Seed 37 is the canonical map** (chosen 2026-10-08 from a 12-seed sheet;
-  shortlist 37, 41, 29, 19, 11): sea on the east, three parallel rivers in
-  their own valleys from the range in the SW, an open karst plain in the
-  north, Ha Long islands offshore, a natural upland basin in the NW hills.
-  Earlier canonical seed 19 (distinct zones, large open plains, plateaus
-  that give a reason to climb) stays a regression check. Every region,
-  including karst islands and hills, needs a reason to go there (a town or
-  industries); put some resources on plateau tops.
+- **Seed 17 at Very Large is the canonical map** (chosen 2026-10-08 from a
+  12-seed Very Large sheet, `out/sheets/vl_seeds`; runner-up 31): sea on
+  the west, a ria bay with branching arms in the NW and Ha Long islands
+  offshore, three rivers draining west from one range in the SE (~1360 m)
+  through hill country to coastal/deltaic plains, a karst plain in the
+  north. **No offshore island** (the user declined it). At Large the
+  shortlist was 37, 41, 29, 19, 11 (37 canonical there); those stay useful
+  regression seeds. Every region, including karst islands and hills, needs
+  a reason to go there (a town or industries); put some resources on
+  plateau tops.
 - **Not flat**: South China is mostly hills ("eight parts mountain, one part
   water, one part farmland"); flat land is deltas, coastal plains, paddy
   valley floors and basins. The shipped TF3 maps have 21-39% of land steeper
@@ -93,7 +95,7 @@ generator (`.gen.lua` + node tree) is explicitly **not** required.
   with `heightmaps\`, `biomes\`, `towns_industries\` (imports and game
   exports), `save_maps\` (editor maps), `crash_dump\stdout.txt` (game log).
   Copy test sets there only after the user approves, with `claude` in every
-  file name (current set: `claude_s19_*`). The shell tools refuse deletions
+  file name (sets so far: `claude_s19_*`; next: `claude_s17_*`). The shell tools refuse deletions
   under `Program Files`; give the user the path instead.
 - **Wiki**: `https://wiki.transportfever3.com/doku.php?id=<page>` (pages
   `gamemanual:...`, `modding:...`).
@@ -264,11 +266,15 @@ world scale*, so judge maps at their real size.
 - `tools/extract_game_files.py`: the game's zipped Lua/JSON to
   `out/game_files/` for reading.
 
-Test set for the user: copy `heightmap`, `biomes` + 3 layer masks and
-`towns_industries.lua` into the userdata folders as `claude_s19_*` (with
-approval). Import: Tropical, Large 1:1, Min/Max from `_settings.json`, Water
-0; Biomes tab: the biomes image plus islands/mountains/volcano layers;
-Towns & Industries import; Main Street Connections, Generate, then save.
+Test set for the user: `tf3_terrain.py --seed 17 --out out/vl/s17`, then
+`place_towns_industries.py --map out/vl/s17 --towns 20`; copy `heightmap`,
+`biomes` + 3 layer masks and `towns_industries.lua` into the userdata
+folders as `claude_s17_*` (with approval). Import: create a **Tropical,
+Very Large 1:1** editor map with the **All industries** economy (the v7 test
+ran `tropic.eco`, which lacks beverages/books/cement/bricks/paper), Min/Max
+from `_settings.json`, Water 0; Biomes tab: the biomes image plus
+islands/mountains/volcano layers; Towns & Industries import; Main Street
+Connections, Generate, then save.
 
 ## Iterations
 

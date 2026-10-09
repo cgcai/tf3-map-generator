@@ -209,6 +209,9 @@ TOWN = dict(r_fp=500.0,        # town footprint radius (m); 4 m check within it:
             h_up=260.0,        # ... except basin and pass-gateway towns
             shore=120.0,       # town centre at least this far from water (m)
             edge=1000.0,       # ... and from the map edge (m)
+            village=dict(r_fp=250.0, rough=0.5, dry=0.9, slope=0.09, h_max=700.0, spacing=1500.0, size=0.6),
+                               # small villages on upper-course valley floors and mountain shelves
+                               # (hills and range): footprint radius, rough/dry/slope limits, ...
             density=0.2,       # game: maxNumberPerArea (towns per km^2 of map)
             share=0.4)         # game default: floor(share * floor(density * km^2))
 # The editor's Main Street Connections: Euclidean MST of the towns (Prim),
@@ -302,6 +305,7 @@ SITES = {
     "coast": ("coastal plain", "P", 2.0, 0.9, 0.0),
     "plain": ("plain market town", "L", 1.8, 0.9, 0.0),
     "upland": ("hill valley town", "U", 1.5, 0.8, 0.0),
+    "village": ("upland village", "v", 1.0, 0.6, 0.0),
     "?": ("unknown", "?", 0.0, 1.0, 0.0),
 }
 
@@ -964,9 +968,11 @@ def site_check(T, x, y, kind, site=""):
     """The 4 m check shared by selection and validation. kind = "town" or an
     industry tag; site = "plateau" for a plateau site. Returns (stats, problems)."""
     if kind == "town":
-        st = T.stats(x, y, TOWN["r_fp"])
+        V = TOWN["village"]
+        st = T.stats(x, y, V["r_fp"] if site == "village" else TOWN["r_fp"])
         bad = []
-        rough, dry, slope = (TOWN["rough"], TOWN["dry"], TOWN["slope"]) if site != "loose" else TOWN["loose"]
+        rough, dry, slope = ((V["rough"], V["dry"], V["slope"]) if site == "village" else TOWN["loose"]
+                             if site == "loose" else (TOWN["rough"], TOWN["dry"], TOWN["slope"]))
         if st["h"] <= 0.5:
             bad.append(f"not on dry land (h {st['h']:.2f})")
         if st["rough"] > rough or st["dry"] < dry or st["slope"] >= slope:
@@ -1485,6 +1491,7 @@ class TownPicker:
         tq = town_quality(T)
         pts = list(keep_off) + self.avoid
         off = dist_to(pts, T.h.shape) if pts else None
+        new += self.villages(n, off, gap)
         for st, ok in (("", town_mask(T, 400, 600, 84)), ("loose", town_mask(T, 400, 600, 84, True))):
             while len(self.chosen) < n:
                 m = ok & (dist_to([s["ij"] for s in self.chosen], T.h.shape) >= TOWN["min_spacing"])
@@ -1508,6 +1515,46 @@ class TownPicker:
                     self.skipped.add(s["id"])
                 if not added:
                     break
+        return new
+
+    def villages(self, n, off=None, gap=1000.0):
+        """Small villages up the rivers and on mountain shelves: a 250 m
+        footprint on a valley floor by a stream (or a flat shelf) in the
+        hills or the range, spread into the uplands far from the towns,
+        each >= 1.5 km from every settlement, MST still passing. Only
+        where such a site exists; n is a cap, not a target."""
+        T, V, new = self.T, TOWN["village"], []
+        r = V["r_fp"]
+        rough, dry, ms = T.disk("rough4", r), T.disk("land", r), T.dry_slope(r)
+        ok = (T.land & T.main & ((T.zone == HILLS) | (T.zone == RANGE)) & (T.h < V["h_max"]) & (T.h > 15)
+              & (rough <= V["rough"]) & (dry >= V["dry"]) & (ms < V["slope"]) & (T.d_water >= 150)
+              & (T.d_edge >= 600) & (T.zone != MESA))
+        if off is not None:
+            ok &= off >= gap
+        valley = np.exp(-T.d_chan / 300.0)                       # by a stream (upper course) ...
+        shelf = (1.0 - rough) ** 2                               # ... or a flat shelf
+        while len(self.chosen) < n:
+            d_t = dist_to([s["ij"] for s in self.chosen], T.h.shape)
+            m = ok & (d_t >= V["spacing"])
+            score = np.where(m, (0.4 + valley) * shelf * np.clip(d_t / 4000.0, 0.3, 1.0)
+                             * (0.6 + 0.4 * np.clip(T.h / 300.0, 0.0, 1.0)), -np.inf)
+            picks, _ = pick(score, 10, V["spacing"],
+                            lambda i, j: not site_check(T, *T.xy(i, j), "town", "village")[1], tries=150)
+            added = False
+            for c in picks:
+                where = "upper course" if T.d_chan[c] <= 300 else "mountain shelf"
+                s = dict(kind="village", ij=c, anchor=c, prio=0.4, size=V["size"], q=float(shelf[c]),
+                         check="village", id=len(self.sites), gapfill=True,
+                         note=f"{where}, h {T.h[c]:.0f} m, {T.d_sea[c] / 1000:.1f} km from the sea")
+                self.sites.append(s)
+                if self.fits(s):
+                    self.chosen.append(s)
+                    new.append(s)
+                    added = True
+                    break
+                self.skipped.add(s["id"])
+            if not added:
+                break
         return new
 
     def report(self, n):
@@ -2617,7 +2664,8 @@ def validate(T, towns, industries, res, approach):
     for a in range(len(towns)):
         for b in range(a + 1, len(towns)):
             dd = math.dist((towns[a]["x"], towns[a]["y"]), (towns[b]["x"], towns[b]["y"]))
-            if dd < TOWN["min_spacing"] - DX:
+            vil = "village" in (towns[a].get("check"), towns[b].get("check"))
+            if dd < (TOWN["village"]["spacing"] if vil else TOWN["min_spacing"]) - DX:
                 errors.append(f"towns {towns[a]['name']} and {towns[b]['name']} only {dd:.0f} m apart")
     for it in industries:
         for t in towns:
