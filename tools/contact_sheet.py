@@ -102,19 +102,44 @@ def parse_args(argv):
 # --------------------------------------------------------------------------
 # running the generator
 
-def numba_cache_cold():
-    """True if any tf3map module with @njit(cache=True) has fewer up-to-date
-    cache index files (*.nbi newer than the source) than cached functions."""
+FLAG_KERNELS = {"hydraulic": "--drops"}   # kernels that only run with this generator option > 0
+
+
+def option_value(extra, flag):
+    """Value of `flag` in the pass-through args (`--flag v` or `--flag=v`), or None."""
+    for i, a in enumerate(extra):
+        if a == flag and i + 1 < len(extra):
+            return extra[i + 1]
+        if a.startswith(flag + "="):
+            return a.split("=", 1)[1]
+    return None
+
+
+def numba_cache_cold(extra=()):
+    """True if a kernel the runs will use has no up-to-date numba cache
+    index (*.nbi newer than its source). Used = an @njit(cache=True)
+    function called somewhere in tf3map; FLAG_KERNELS count only when their
+    option is given and nonzero. Kernels that are never compiled (unused, or
+    behind an unused option) would otherwise make the cache look cold forever."""
     pkg = ROOT / "tf3map"
     cache = pkg / "__pycache__"
-    for src in pkg.glob("*.py"):
-        n_cached = len(re.findall(r"@njit\([^)]*cache\s*=\s*True", src.read_text(encoding="utf-8")))
-        if not n_cached:
-            continue
+    srcs = {p: p.read_text(encoding="utf-8") for p in pkg.glob("*.py")}
+    allsrc = "\n".join(srcs.values())
+    for src, text in srcs.items():
+        names = re.findall(r"@njit\([^)]*cache\s*=\s*True[^)]*\)\s*\ndef\s+(\w+)", text)
         t_src = src.stat().st_mtime
-        fresh = [p for p in cache.glob(f"{src.stem}.*.nbi") if p.stat().st_mtime >= t_src]
-        if len(fresh) < n_cached:
-            return True
+        for name in names:
+            calls = len(re.findall(rf"\b{name}\s*\(", allsrc)) - 1      # minus the def
+            if calls < 1:
+                continue
+            if name in FLAG_KERNELS:
+                try:
+                    if float(option_value(extra, FLAG_KERNELS[name]) or 0) <= 0:
+                        continue
+                except ValueError:
+                    pass
+            if not any(p.stat().st_mtime >= t_src for p in cache.glob(f"{src.stem}.{name}-*.nbi")):
+                return True
     return False
 
 
@@ -238,7 +263,7 @@ class Batch:
         self.say(f"running {len(todo)} seed(s), {jobs} at a time, "
                  f"NUMBA_NUM_THREADS={self.env['NUMBA_NUM_THREADS']}: "
                  + subprocess.list2cmdline(self.cmd("N")[1:]))
-        if jobs > 1 and numba_cache_cold():
+        if jobs > 1 and numba_cache_cold(self.args.extra):
             self.say(f"numba cache is cold or stale; running seed {todo[0]} alone first to compile")
             self.run(todo[:1], 1)
             todo = todo[1:]

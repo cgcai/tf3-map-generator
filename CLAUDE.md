@@ -11,9 +11,7 @@ generator (`.gen.lua` + node tree) is explicitly **not** required.
   into the global interpreter. Run everything with `.venv\Scripts\python.exe`.
   Setup (Windows): `py -m venv .venv`, then
   `.venv\Scripts\python.exe -m pip install -r requirements.txt`; optionally
-  `-r requirements-gpu.txt` (CuPy + CUDA 12 wheels) for the GPU backend.
-  GPU dependencies stay out of `requirements.txt`: the CPU path must work
-  without CuPy.
+  `-r requirements-gpu.txt` (CuPy; never in `requirements.txt`).
 - Generated outputs go in `out/` (git-ignored). Commit code, docs and small
   preview JPEGs only, never heightmaps.
 - Commit at meaningful milestones with clear messages.
@@ -39,6 +37,23 @@ generator (`.gen.lua` + node tree) is explicitly **not** required.
 - **Meanders only on wide soft alluvium** (deltas, broad plains). In valleys
   confined by hills a river follows the valley with mild irregular wandering.
 - Water Level in the import is always **0 m** (the wiki's recommendation).
+- **Target size: Large 1:1 (3585 px, 14.3 km)**, the default `--size`.
+- **Seed 19 is the canonical map** (the user's favourite: distinct zones,
+  large open plains, plateaus that give a reason to climb). Keep its open
+  plains open; put some resources on plateau tops.
+- **Not flat**: South China is mostly hills ("eight parts mountain, one part
+  water, one part farmland"); flat land is deltas, coastal plains, paddy
+  valley floors and basins. The shipped TF3 maps have 21-39% of land steeper
+  than 40%, so ~25-30% is in character.
+- **A composite of real-world terrain provinces** is wanted, even if they do
+  not occur together: ranges concentrated in **one area** (with passes),
+  granite hill country, a red-bed **Danxia** mesa zone, **tower karst**
+  (Guilin/Li River) and karst islands (Ha Long Bay), ria coast, a delta.
+- **Silty coast, rare deep harbours**: shallow shelf, mouth bars; one (or
+  two) natural deep-water harbours per map. **Rivers are never deeper than
+  the bay they drain into**, and blend into the sea floor at the mouth.
+- **Industries for an "all industries" game** (paper mills etc. in the
+  tropics are fine); logical, terrain-aware placement; still no ports.
 
 ## TF3 facts (official wiki)
 
@@ -64,6 +79,27 @@ generator (`.gen.lua` + node tree) is explicitly **not** required.
   data layer. Harbours need their landing area in navigable water and road
   access on land.
 
+### From the game files (read-only scan of the install, 2026-10-08)
+
+- No navigability depth constant exists in Lua/JSON/.mdl (engine-internal).
+  The shipped Deluxe maps (Emerald Shores tropical, Northern Gates, Redrock
+  Bends) store terrain as h = -100 + 0.05 v; water level 0; their rivers are
+  70-290 m wide and ~17 m deep, coasts reach ~5 m depth 20 m offshore.
+- Coordinates (verified on a game export): x = col*4 - half, y = half -
+  row*4, half = (N-1)*4/2; row 0 of the heightmap is north (+y).
+- Tropical climate: biomes 0-4 (ocean, coast, lowland, hills, interior) and
+  layers islands / mountains / volcano. Import: one grayscale Biomes image
+  (0-100% split into 5 equal intervals; we write interval centres, 16-bit)
+  plus black/white layer masks, PNG or TGA, 1/8/16-bit, from userdata
+  `biomes`. Biomes drive tree types, materials and industry preferences.
+- towns_industries import (userdata `towns_industries`, Lua `function data()
+  return {industries = {...}, towns = {...}} end`): industries have
+  fileName "::/industries/<tag>/<tag>.con", tag, onWater, position, angle;
+  water industries: fishing_grounds, oil_platform, sand_excavator. Town
+  generation: max 0.2 towns/km^2, `allowInRoughTerrain = false`; main
+  street connections bridge at most 250 m.
+- Track slopes: standard 8.5% buildable / 13% max; fields tolerate 0.7.
+
 ## Pipeline (`tf3_terrain.py` -> `tf3map/pipeline.py`)
 
 Package layout: `params.py` (all tunables, overridable with
@@ -71,17 +107,11 @@ Package layout: `params.py` (all tunables, overridable with
 `kernels.py` (numba), `noise.py`, `render.py`, `pipeline.py`, `xp.py`
 (optional GPU backend).
 
-**GPU backend** (`xp.py`): with CuPy installed (`requirements-gpu.txt`) the
-4 m array stages run on the GPU: upsampling + detail noise, sea floor, land
-floor, river carving, pit filling, biomes, stats and the full-size preview.
-Stages are `@xp.stage` functions with host arrays in and out (device memory
-freed after each; out of memory -> the stage is redone on the CPU); inside
-them `xp.np` / `xp.nd` are cupy / cupyx.scipy.ndimage. Numba kernels and all
-coarse-grid work stay on the CPU, so the coarse stages are bit-identical
-either way; final heights differ by < 0.1 m at a few pixels (float
-rounding). `--cpu` or `TF3_GPU=0` forces the CPU, which reproduces the
-pre-GPU outputs bit for bit. Stages must not draw from `rng` (a CPU redo
-would shift the stream): draw white noise outside, as `white_noise` does.
+GPU backend (`xp.py`): 4 m array stages are `@xp.stage` functions (host
+arrays in/out, `xp.np`/`xp.nd` inside; CPU redo on out-of-memory; must not
+draw from `rng`). Numba and coarse-grid work stay on the CPU. `--cpu` /
+`TF3_GPU=0` is byte-identical to the CPU code; the GPU differs by < 0.1 m at
+a few pixels.
 
 1. **Paleo layout** (16 m/px coarse grid, `layout.py`): open sea pinned along
    one map edge (`sea_strip`) plus a smooth paleo coastline; lowland basins
@@ -121,11 +151,9 @@ would shift the stream): draw white noise outside, as `white_noise` does.
     dump.
 
 Timing on this machine (Core Ultra 9 285H, 16 cores, RTX 5070 Laptop): 3585
-map ~57 s on the CPU, ~47 s with the GPU backend; 4097 ~73 s / ~61 s; six
-3585 seeds in parallel ~72 s / ~61 s. What remains is the numba kernels:
-coarse evolution ~23-32 s, 4 m incision ~16-22 s (priority-flood about
-half). A 1025 or 2049 map is a *different world scale* (4 or 8 km with the
-same relief), so judge the 16 km map at 4097.
+map ~68 s on the CPU, ~52 s with the GPU (rest is numba). A 1025 or 2049 map
+is a *different world scale* (4 or 8 km with the same relief), so judge the
+16 km map at 4097.
 
 ### Tools
 
@@ -174,8 +202,5 @@ Previews in `docs/iterations/`.
 2. Steep land is ~12% (target < 10%); `frac_mtn` lowers it.
 3. Optional: biome masks (forest on steep slopes, paddy/farmland on flats,
    mangroves on the delta front) once the mask format is known.
-4. GPU offload of the 4 m array stages is done (`xp.py`). Tried and dropped:
-   GPU diffusion (bit-identical, but saves only ~0.05 s per step after the
-   transfers) and a Jacobi-style GPU slope limit (needs ~75 sweeps, slower
-   than the CPU chamfer pass). Further speed must come from the numba
-   kernels (priority-flood, flow routing, erode_deposit).
+4. GPU offload of the 4 m array stages is done (`xp.py`); GPU diffusion and
+   slope limit were not worth it. Further speed must come from numba.

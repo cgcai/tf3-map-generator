@@ -15,7 +15,12 @@ def spectral_noise(n, rng, beta=2.0, lmin=None, lmax=None, pad=1.0, aniso=None):
     `angle` (radians, 0 = +x axis), e.g. for ranges with a structural trend."""
     white = white_noise(n, rng, pad)
     with xp.cpu(not xp.big(white)):      # coarse fields stay on the CPU
-        return xp.host(shape_noise(white, n, beta, lmin, lmax, aniso))
+        return _shaped(white, n, beta, lmin, lmax, aniso)
+
+
+@xp.stage
+def _shaped(white, n, beta, lmin, lmax, aniso):
+    return xp.host(shape_noise(white, n, beta, lmin, lmax, aniso))
 
 
 def white_noise(n, rng, pad=1.0):
