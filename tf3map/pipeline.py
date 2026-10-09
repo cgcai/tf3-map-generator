@@ -14,7 +14,7 @@ from .evolve import evolve
 from .kernels import priority_flood, flow_routing, valley_fill, diffuse, hydraulic, slope_limit, hand
 from .landforms import danxia, karst_islands, tower_karst
 from .layout import make_layout
-from .noise import white_noise, shape_noise, smoothstep, brush
+from .noise import white_noise, shape_noise, smoothstep, brush, spectral_noise
 from .params import PARAMS
 from .render import colorize, dbg_crop, write_png16
 from .biomes import biome_maps, write_biomes
@@ -23,9 +23,10 @@ from .rivers import select_rivers, river_corridors, carve_rivers, fill_isolated_
 
 
 @xp.stage
-def upsample(n, hc, flat_c, K, plat, mtn, w_det, w_rid, k_ratio):
+def upsample(n, hc, flat_c, K, plat, mtn, w_det, w_rid, k_ratio, disp=None):
     """Coarse grid -> 4 m: cubic heights plus slope-scaled detail noise
     (shaped from the white-noise fields w_det, w_rid), bilinear zone fields.
+    disp (2, nc, nc), coarse cells: the heights are sampled displaced by it.
     Returns heights, flat-floor weight, erodibility (x k_ratio), red-bed and
     mountain zones and the smoothed slope."""
     X = xp.np
@@ -37,7 +38,12 @@ def upsample(n, hc, flat_c, K, plat, mtn, w_det, w_rid, k_ratio):
     co = X.empty((2, n, n))
     co[0] = gi[:, None]
     co[1] = gi[None, :]
-    h = xp.map_coordinates(hc, co, order=3)
+    if disp is not None:
+        dco = X.stack([xp.map_coordinates(disp[0], co, order=1), xp.map_coordinates(disp[1], co, order=1)])
+        h = xp.map_coordinates(hc, co + dco, order=3)
+        del dco
+    else:
+        h = xp.map_coordinates(hc, co, order=3)
     fpw = X.clip(xp.map_coordinates(flat_c, co, order=1), 0.0, 1.0)
     Kf = xp.host(xp.map_coordinates(K, co, order=1) * k_ratio)
     plat_f = xp.host(X.clip(xp.map_coordinates(plat, co, order=1), 0.0, 1.0))
@@ -185,10 +191,17 @@ def generate(args, P):
     hf, order, _ = priority_flood(hc.ravel(), ocean_c.ravel(), nc, nc, 1e-4)
     rcv, dr, Af = flow_routing(hf, ocean_c.ravel(), order, nc, nc, dxc)
     relief = ndimage.maximum_filter(hc, size=2 * int(300 / dxc) + 1) - hc
-    dcap = np.where(pinned | delta_c, 0.0, P["fill_relief"] * relief).ravel()
+    # alluvium only where the valley is gentle and not in the range: steep
+    # and mountain valleys stay V-shaped (flat fills there made stepped
+    # puddles and dead-straight floors along D8 paths)
+    s_ch = (np.maximum(hf - hf[rcv], 0.0) / np.maximum(dr, 1.0)).reshape(nc, nc)
+    gfac = smoothstep(P["fill_grad_hi"], P["fill_grad_lo"], ndimage.gaussian_filter(s_ch, 2.0))
+    dcap = np.where(pinned | delta_c, 0.0, P["fill_relief"] * relief * gfac * (1.0 - zones["mtn"]) ** 2).ravel()
     hv, filled = valley_fill(hf, ocean_c.ravel(), order, rcv, Af, dcap, P["fill_a_min"], P["fill_d"],
                              P["fill_exp"], P["fill_max"], P["fill_blend"])
-    hc = hv.reshape(nc, nc)
+    # soften the floors' outline (it follows the D8 staircase of the paths)
+    inc = hv.reshape(nc, nc) - hf.reshape(nc, nc)
+    hc = hf.reshape(nc, nc) + np.maximum(inc, ndimage.gaussian_filter(inc, 1.2))
     filled = filled.reshape(nc, nc)
     # relax the filled floors to a smooth surface between the hillsides and
     # the rivers: removes the steps where fills of neighbouring valleys meet
@@ -217,8 +230,18 @@ def generate(args, P):
     log(f"backend: {xp.init(cpu)}")
     w_det = white_noise(n, rng)
     w_rid = white_noise(n, rng)
+    # D8 leaves dead-straight trunk valleys in the uplifted range: bend them
+    # with a smooth displacement inside the range, away from the rivers
+    # (own random stream)
+    disp = None
+    if P["mtn_warp"] > 0 and zones["mtn"].max() > 0.35:
+        wrng = np.random.default_rng([int(args.seed), 0xA4])
+        d_corr = ndimage.distance_transform_edt(~(pinned | delta_c | ocean_c)) * dxc
+        wgt = smoothstep(0.35, 0.7, zones["mtn"]) * smoothstep(300.0, 900.0, d_corr) * P["mtn_warp"] / dxc
+        disp = np.stack([spectral_noise(nc, wrng, beta=3.0, lmax=1600 / dxc, lmin=500 / dxc) * wgt
+                         for _ in range(2)])
     h, fpw, Kf, plat_f, mtn_f, slope_s = upsample(n, hc, flat_c, K, zones["plat"], zones["mtn"],
-                                                  w_det, w_rid, P["k_fine"] / P["k"])
+                                                  w_det, w_rid, P["k_fine"] / P["k"], disp)
     del w_det, w_rid
     h, ocean = sea_from_contour(h, px=PX_FINE)
     log(f"upsampled + detail; sea {ocean.mean() * 100:.0f}%")

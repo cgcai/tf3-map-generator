@@ -22,6 +22,7 @@ PARAMS = {
     "relief_k_hill": 1.7,  # height above the drainage network (A >= relief_a_ch) times this in the hills ...
     "relief_k_mtn": 1.15,  # ... and this in the range (the shipped maps: 1 km relief median 140-280 m)
     "relief_a_ch": 0.5e6,
+    "mtn_warp": 60.0,      # displacement (m, std) bending D8-straight valleys in the range
     "danxia_cliff": 110.0, # height of the caprock cliffs (m)
     "danxia_blocks": 1,    # 1: blocky mesas split by joint gorges; 0: caprock transfer (v5-v8)
     "danxia_frac": 0.45,   # blocks: footprint threshold on the relative smoothed hill mass ...
@@ -119,6 +120,8 @@ PARAMS = {
     "fill_blend": 0.7,     # footslope blend height, in fill depths
     "fill_relief": 0.4,    # fill at most this share of the local valley depth
     "fill_relax": 60,      # smoothing iterations on the filled floors
+    "fill_grad_lo": 0.02,  # valley floors are filled where the channel is gentler than this ...
+    "fill_grad_hi": 0.06,  # ... fading out by this gradient (steep valleys stay V-shaped)
     # biome masks (tropical: 0 ocean, 1 coast, 2 lowland, 3 hills, 4 ranges)
     "biome_coast_h": 6.0,  # coast biome: land below this height (m) ...
     "biome_coast_d": 1200.0,  # ... within this distance of the sea (m)

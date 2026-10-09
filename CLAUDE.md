@@ -353,6 +353,15 @@ Previews in `docs/iterations/`.
   seed 17 median 1 km relief 196 m, max 1510 m, <3% 30% of land, >40% 44%;
   s_c_fine 42 deg. The slope cap also trims ridge/cliff corners (a 55 deg
   rise in x and y at once is a 63 deg face): nothing over 58 deg.
+  Mountain artifacts: flat valley fills in steep and mountain valleys made
+  stepped "puddles" and D8 zig-zag floors, and a D8 trunk channel locked to
+  a grid row left a 3.6 km dead-straight valley. Fill now only where the
+  channel gradient is under 2-6 % and not in the range (`fill_grad_*`,
+  x (1 - mtn)^2), with softened outlines; heights in the range are sampled
+  through a smooth ~60 m displacement (`mtn_warp`, own random stream, away
+  from river corridors) at upsampling. A deeper fix would be D-infinity /
+  multiple-flow routing or stochastic receivers in the evolution (changes
+  every seed's look).
 
 ## Next steps
 
