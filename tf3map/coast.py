@@ -18,18 +18,30 @@ from .common import UPSAMPLE as UPS_C
 from .noise import smoothstep, spectral_noise
 
 
+def fp_profile(s, L_w, P, z0=None):
+    """Graded floodplain height (m) at distance s (m) from the mouth. Over
+    the wet reach (where the bed is cut below the 0 m water plane) it rises
+    fp_grad m/m plus a concave-up fp_rise m, so the banks grow higher
+    upstream: with one flat water plane, an entrenched upper course stands
+    in for a river that climbs. Beyond the wet reach it keeps rising at its
+    gradient there (at least 3 fp_grad)."""
+    z0 = P["fp_mouth"] if z0 is None else z0
+    e = P.get("fp_rise_exp", 2.0)
+    q = P.get("fp_rise", 0.0)
+    sw = np.clip(s, 0.0, L_w)
+    g_head = P["fp_grad"] + e * q / L_w
+    return z0 + P["fp_grad"] * sw + q * (sw / L_w) ** e + max(3 * P["fp_grad"], g_head) * np.maximum(s - L_w, 0.0)
+
+
 def finish_river(r, P, z_mouth=None):
     """(Re)compute a river's wet reach, pinned reach and graded floodplain
-    profile from its path, e.g. after a delta has extended it. The
-    floodplain rises fp_grad m/m from the mouth over the wet reach (where
-    the bed is cut below the 0 m water plane), then three times steeper
-    over a short pinned reach upstream of it."""
+    profile (`fp_profile`) from its path, e.g. after a delta has extended
+    it."""
     s = r["s"]
     z0 = P["delta_z_front"] if z_mouth is None else z_mouth
     L_w = min(P["river_wet_frac"] * s[-1], P["river_wet_max"])
     L_pin = min(L_w + P["river_pin_extra"], s[-1])
-    z_fp = z0 + P["fp_grad"] * np.minimum(s, L_w) + 3 * P["fp_grad"] * np.maximum(s - L_w, 0)
-    return dict(r, L_w=L_w, L_pin=L_pin, z_fp=z_fp)
+    return dict(r, L_w=L_w, L_pin=L_pin, z_fp=fp_profile(s, L_w, P, z0))
 
 
 def open_diagonals(ocean):
@@ -220,7 +232,7 @@ def seabed(h, ocean, rivers, px, P):
     a little deeper off rocky shores, shallow bars off river mouths (the
     shelf is shallow where the channels end). Natural deep-water harbours
     are rare: up to n_harbours sheltered bays among rocky headlands get a
-    deep basin and a deep channel to open water. Returns new heights and
+    natural deep with a broad trough out to open water. Returns new heights and
     the harbour sites (x, y in fine pixels)."""
     X = xp.np
     n = h.shape[0]
@@ -260,34 +272,52 @@ def seabed(h, ocean, rivers, px, P):
         score[np.hypot(yy - cy, xx - cx) * px * s < 4000.0] = 0.0
     if not sites:
         return xp.host(out), sites
-    basin_c = np.zeros_like(oc)
+    # Each harbour is a natural deep: the floor sinks towards the middle of
+    # the sheltered water (a bowl that follows its shores, deepest far from
+    # them) and continues as a broad trough down the middle of the water to
+    # where the open sea is as deep, widening as it goes: a scoured strait
+    # or drowned valley, not a dredged pit and channel.
+    H = P["harbour_depth"]
+    R = P["harbour_radius"]
     base_c = xp.host(depth[::s, ::s])
+    nyc, nxc = oc.shape
+    mid = 3.0 * np.exp(-dc / 150.0)                    # near the shores is dear: keep to mid-water
+    wgt = np.zeros(oc.shape)
     for cx, cy in sites:
-        g = sea_geodesic(oc, np.zeros(oc.shape), np.array([(cy // s) * oc.shape[1] + cx // s], np.int64),
-                         px * s, 1.0)
-        basin_c |= g < P["harbour_radius"]
-        # deep channel: walk down the distance field from the nearest open
-        # deep water back to the basin
-        deep = np.isfinite(g) & (base_c > P["harbour_depth"] * 0.8)
-        if deep.any():
-            k = int(np.argmin(np.where(deep, g, np.inf)))
-            py, pxx = divmod(k, oc.shape[1])
-            for _ in range(4 * oc.shape[0]):
-                basin_c[py, pxx] = True
-                best = (g[py, pxx], py, pxx)
-                for ddy in (-1, 0, 1):
-                    for ddx in (-1, 0, 1):
-                        qy, qx = py + ddy, pxx + ddx
-                        if 0 <= qy < oc.shape[0] and 0 <= qx < oc.shape[1] and g[qy, qx] < best[0]:
-                            best = (g[qy, qx], qy, qx)
-                if best[1:] == (py, pxx) or best[0] < P["harbour_radius"]:
-                    break
-                py, pxx = best[1], best[2]
-    basin_c = ndimage.binary_dilation(basin_c, iterations=max(1, int(P["harbour_channel_w"] / (2 * px * s))))
-    basin = np.kron(basin_c, np.ones((s, s), bool))[:n, :n]
-    basin = np.pad(basin, ((0, n - basin.shape[0]), (0, n - basin.shape[1])), mode='edge') & ocean
-    # blend the deep water in softly: a trough, not a dredged trench
-    w = smoothstep(0.05, 0.6, xp.gaussian_filter(basin.astype(np.float32), 90.0 / px))
-    deep_h = -P["harbour_depth"] * (1.0 - X.exp(-d / 25.0))
+        src = np.array([(cy // s) * nxc + cx // s], np.int64)
+        g = sea_geodesic(oc, np.zeros(oc.shape), src, px * s, 1.0)
+        wgt = np.maximum(wgt, np.where(np.isfinite(g), np.exp(-(g / R) ** 2), 0.0))
+        gf = sea_geodesic(oc, mid, src, px * s, 1.0)
+        deep = np.isfinite(gf) & (base_c > 0.9 * H)
+        if not deep.any():
+            continue
+        k = int(np.argmin(np.where(deep, gf, np.inf)))
+        py, pxx = divmod(k, nxc)
+        path = [(py, pxx)]
+        for _ in range(4 * nyc):                       # down the cost field to the harbour
+            best = (gf[py, pxx], py, pxx)
+            for ddy in (-1, 0, 1):
+                for ddx in (-1, 0, 1):
+                    qy, qx = py + ddy, pxx + ddx
+                    if 0 <= qy < nyc and 0 <= qx < nxc and gf[qy, qx] < best[0]:
+                        best = (gf[qy, qx], qy, qx)
+            if best[1:] == (py, pxx):
+                break
+            py, pxx = best[1], best[2]
+            path.append((py, pxx))
+        path = np.array(path[::-1])                    # from the harbour out
+        arc = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(path, axis=0).T))]) * px * s
+        sig = P.get("harbour_trough_w", 220.0) + P.get("harbour_trough_widen", 0.15) * arc
+        on = np.ones(oc.shape, bool)
+        on[path[:, 0], path[:, 1]] = False
+        dp, (jy, jx) = ndimage.distance_transform_edt(on, return_indices=True)
+        amap = np.zeros(oc.shape)
+        amap[path[:, 0], path[:, 1]] = sig
+        wgt = np.maximum(wgt, np.where(oc, np.exp(-(dp * px * s / amap[jy, jx]) ** 2), 0.0))
+    # onto the 4 m grid (bilinear), only deepening the natural floor
+    w = ndimage.zoom(wgt, s, order=1, grid_mode=True, mode='nearest')[:n, :n]
+    w = np.pad(w, ((0, n - w.shape[0]), (0, n - w.shape[1])), mode='edge')
+    w = xp.dev(np.where(ocean, w, 0.0))
+    deep_h = -H * (1.0 - X.exp(-d / P.get("harbour_shore_len", 80.0)))
     out = X.where(ocean_d, X.minimum(out, out + w * (deep_h - out)), out)
     return xp.host(out), sites

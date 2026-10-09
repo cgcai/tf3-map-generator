@@ -52,7 +52,7 @@ PARAMS = {
     "delta_depth": 25.0,   # only water shallower than this is filled
     "delta_z_front": 0.6,  # height of the delta plain at its seaward edge (m)
     "delta_room_max": 700.0,  # meander room across the delta (m)
-    "ria_min_depth": 3.0,
+    "ria_min_depth": 3.0,  # coarse sea cells are at least this deep before upsampling (m)
     # sea floor: shallow, silty coast (natural deep-water harbours are rare)
     "shelf_z0": 0.5,       # depth at the waterline (m)
     "shelf_near": 1.5, "shelf_near_len": 150.0,  # + near-shore deepening (m, m)
@@ -61,8 +61,10 @@ PARAMS = {
     "n_harbours": 2,       # natural deep-water harbours (sheltered rocky bays)
     "harbour_min_shelter": 0.45,
     "harbour_depth": 12.0, # their depth (m) ...
-    "harbour_radius": 600.0,   # ... over this reach through the water (m)
-    "harbour_channel_w": 160.0,  # width of their deep channel to open water (m)  # coarse sea cells are at least this deep before upsampling (m)
+    "harbour_radius": 700.0,   # ... fading over this reach through the water (m)
+    "harbour_shore_len": 80.0, # ... from the shore over this distance (m)
+    "harbour_trough_w": 220.0, # their trough out to open water: width scale (m) ...
+    "harbour_trough_widen": 0.15,  # ... growing by this per metre out
     # major rivers
     "n_rivers": 3,
     "river_a_min": 12e6,   # smallest mouth drainage area (m^2)
@@ -73,18 +75,27 @@ PARAMS = {
     "river_wet_max": 10000.0,  # ... up to this length (m)
     "river_pin_extra": 1500.0, # graded (pinned) reach beyond the wet reach
     "fp_mouth": 1.2,       # floodplain height at the mouth (m)
-    "fp_grad": 0.4e-3,     # floodplain gradient along the wet reach (m/m)
+    "fp_grad": 0.4e-3,     # floodplain gradient along the wet reach (m/m) ...
+    "fp_rise": 9.0,        # ... plus a concave-up rise of this much (m) by its head: higher banks upstream
     "fp_w": 45.0,          # floodplain half-width = fp_w * sqrt(A km^2) (m)
     "fp_w_min": 60.0,
     "fp_w_max": 400.0,
     "river_smooth": 40.0,  # centreline smoothing (m)
-    "river_w_min": 30.0,   # water width (m) ...
-    "river_w_coef": 12.0,   # ... = max(min, coef * sqrt(A km^2)) + estuary
-    "estuary_w": 150.0,
-    "estuary_len": 1200.0,
+    "river_w_min": 24.0,   # regime width (m) ...
+    "river_w_coef": 10.0,  # ... = max(min, coef * sqrt(A km^2)), narrowing to river_head_w
+    "river_head_w": 0.5,   #     of it over the top river_head_frac of the wet reach,
+    "river_head_frac": 0.25,
+    "estuary_k": 1.5,      # plus an estuary funnel: estuary_k * the mouth's regime width,
+    "estuary_len": 1200.0, #     converging upstream over max(estuary_len, estuary_frac * wet reach)
+    "estuary_frac": 0.3,
+    "river_w_noise": 0.1,  # irregularity of the width
     "river_depth": 8.0,    # natural bed depth below 0 m at the mouth (m) ...
     "river_depth_head": 3.0,  # ... shallowing to this at the head of the wet reach
-    "river_bank_w": 20.0,  # bank slope width (m)
+    "river_bank_slope_lo": 0.4,  # bank slope at the water line on the delta ...
+    "river_bank_slope_hi": 1.0,  # ... steepening to this at the head (rock above ~0.55 in game)
+    "river_bend_asym": 0.7,      # cut banks steeper / point bars gentler by up to exp(this)
+    "river_break_gap": 200.0,    # near the mouth a channel this close to the sea breaks through (m)
+    "funnel_w_max": 90.0,        # mouth funnel closing uses at most this width (m)
     # alluvial valley floors
     "fill_a_min": 0.2e6,   # channels draining at least this are backfilled
     "fill_d": 4.0,         # fill depth (m) at 1 km^2 ...
@@ -95,7 +106,7 @@ PARAMS = {
     "fill_relax": 60,      # smoothing iterations on the filled floors
     # biome masks (tropical: 0 ocean, 1 coast, 2 lowland, 3 hills, 4 ranges)
     "biome_coast_h": 6.0,  # coast biome: land below this height (m) ...
-    "biome_coast_d": 4000.0,  # ... within this distance of the sea (m)
+    "biome_coast_d": 1200.0,  # ... within this distance of the sea (m)
     "biome_low_h": 25.0,   # lowland biome below this height, or flat floors up to 2.5x it
     "biome_mtn_h": 450.0,  # interior/mountain biome above this height
     "biome_rock_h": 700.0, # bare rock layer above this height

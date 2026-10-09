@@ -54,6 +54,40 @@ generator (`.gen.lua` + node tree) is explicitly **not** required.
   the bay they drain into**, and blend into the sea floor at the mouth.
 - **Industries for an "all industries" game** (paper mills etc. in the
   tropics are fine); logical, terrain-aware placement; still no ports.
+- **Towns and industries where they would really be**: towns at estuary
+  heads / lowest bridging points, delta and bay-head towns, confluences,
+  valley mouths, pass gateways; industries next to their inputs and markets
+  by *route* distance (never an oil refinery across the range from its
+  crude, as the stock game does). **A reason to go to every part of the
+  map** (resources out in the hills, range and plateaus). Default town count
+  as the game's (Large 1:1: 16), towns >= ~2 km apart, and every edge of the
+  game's town-connection tree buildable.
+- **River look** (user, 2026-10-08): narrow near the source, wide at the
+  mouth; upstream the valley floor rises and the banks get higher and
+  steeper (the flat water plane forbids a climbing river); no beach-like
+  gentle banks.
+
+## Paths (this machine)
+
+- **Game install** (read only; writing anything there needs the user's
+  approval): `C:\Program Files (x86)\Steam\steamapps\common\Transport Fever 3`
+  - Scripts and configs are inside `.zip` archives in `base\content\`
+    (`base`, `climates`, `economy`, `game_mechanics`, `scripts`, `gui`,
+    `locale`, `names`, ...) and in `dlcs\...`, `mods\release\...`.
+    `tools\extract_game_files.py` copies all their text files (Lua, Teal,
+    .mdl, JSON) to `out\game_files\` (git-ignored) for grepping.
+  - Unpacked: `base\content\industries`, `assets\industries`,
+    `terrain\materials`, `rendering`, `vehicle\ship`, ...
+  - Deluxe reference maps: `dlcs\urbangames_deluxe_upgrade_pack\maps\`
+    (`Emerald Shores.sav` tropical, `Northern Gates.sav`, `Redrock Bends.sav`).
+- **Userdata**: `C:\Program Files (x86)\Steam\userdata\29456707\3493540\local\`
+  with `heightmaps\`, `biomes\`, `towns_industries\` (imports and game
+  exports), `save_maps\` (editor maps), `crash_dump\stdout.txt` (game log).
+  Copy test sets there only after the user approves, with `claude` in every
+  file name (current set: `claude_s19_*`). The shell tools refuse deletions
+  under `Program Files`; give the user the path instead.
+- **Wiki**: `https://wiki.transportfever3.com/doku.php?id=<page>` (pages
+  `gamemanual:...`, `modding:...`).
 
 ## TF3 facts (official wiki)
 
@@ -99,11 +133,36 @@ generator (`.gen.lua` + node tree) is explicitly **not** required.
   generation: max 0.2 towns/km^2, `allowInRoughTerrain = false`; main
   street connections bridge at most 250 m.
 - Track slopes: standard 8.5% buildable / 13% max; fields tolerate 0.7.
+- **Shore sand is painted by the engine**, not by our biomes: the tropical
+  material tree (`climates\tropical\tropical_clima.tree.lua`, a distance map
+  from heightmap values < 0) lays sand on all ground within 30 m of water,
+  fading out by 55 m, and switches the grass layers off there. It cannot
+  tell sea from river. Only steep ground beats it: cliff rock
+  (`clf_rck_01/02`, slope remap 0.2-0.3, probably squared slope, i.e. rock
+  from ~24 deg, full above ~29 deg / slope 0.55; unverified). Biome 1 does
+  not paint sand (it only picks the `gr_tr_02` grass and palms/beach trees).
+- **Map sizes** (`new_game_or_map_settings_page.tl`, tiles of 64 px + 1):
+  1:1, 1:2 and 1:3 always available, 1:4 and 1:5 experimental. Large 1:1
+  3585, **Large 1:2 2561 x 5121**, Very Large 1:2 2817 x 5633, Medium 1:2
+  2049 x 4097. The heightmap must match the editor map exactly; the long
+  axis is probably the image height (numTilesY), untested.
+- **Towns**: default count = floor(0.4 * floor(0.2 * map km^2)): Small 5,
+  Medium 10, Large 16, Very Large 21 (`map_editor.tl`, `difficulty_util.tl`).
+- **Main street connections** (`map_editor.tl`, C++ `init_streets_util`):
+  the editor proposes the Euclidean minimum spanning tree of the towns
+  (Prim's, straight-line distance, no cap), routes each edge with A*,
+  bridges up to `townConnectionMaxBridgeLength = 250` m, apparently no
+  tunnels. A failed edge is skipped ("NOT connected"), which splits the
+  network. Seed 19 v7: 19/20 built; the failure crossed ~296 m of shallow
+  water between 1 m banks ("Too Much Incline"). Generate also connects
+  industries (17/27: collisions, construction not possible, incline). The
+  game log is `crash_dump\stdout.txt`. Save the map after Generate.
 
 ## Pipeline (`tf3_terrain.py` -> `tf3map/pipeline.py`)
 
 Package layout: `params.py` (all tunables, overridable with
 `--set key=value`), `layout.py`, `evolve.py`, `coast.py`, `rivers.py`,
+`landforms.py` (Danxia mesas, tower karst, karst islands), `biomes.py`,
 `kernels.py` (numba), `noise.py`, `render.py`, `pipeline.py`, `xp.py`
 (optional GPU backend).
 
@@ -111,56 +170,91 @@ GPU backend (`xp.py`): 4 m array stages are `@xp.stage` functions (host
 arrays in/out, `xp.np`/`xp.nd` inside; CPU redo on out-of-memory; must not
 draw from `rng`). Numba and coarse-grid work stay on the CPU. `--cpu` /
 `TF3_GPU=0` is byte-identical to the CPU code; the GPU differs by < 0.1 m at
-a few pixels.
+a few pixels. Setup: `pip install -r requirements-gpu.txt` (CuPy, CUDA 12
+wheels, no toolkit needed).
 
 1. **Paleo layout** (16 m/px coarse grid, `layout.py`): open sea pinned along
-   one map edge (`sea_strip`) plus a smooth paleo coastline; lowland basins
-   vs granite hill massifs, and ranges, from anisotropic noise stretched
-   along a structural trend parallel to the coast; zone shares by quantile
-   (`frac_low`, `frac_mtn`). Uplift, erodibility (strata along the trend, soft
-   basins), per-zone diffusivity.
+   one map edge (`sea_strip`) plus a smooth paleo coastline. Terrain
+   provinces as noise-warped ellipses in (across, along) coordinates from the
+   sea edge: the range in one inland area (`mtn_*`, ridges along the trend
+   with saddles = passes), tower karst on the other side (`karst_*`), a
+   red-bed Danxia zone between (`danxia_*`), granite hill massifs and
+   lowland basins elsewhere (`frac_low`, `basin_amp`). Uplift, erodibility
+   (strata along the trend, soft basins), per-zone diffusivity.
 2. **Landscape evolution** graded to the paleo coast (`evolve.py`): priority-
    flood + D8, implicit stream power with deposition (Yuan et al. 2019 xi-q
-   model, `G`), linear diffusion, isotropic threshold-slope limit (16-direction
-   chamfer Lipschitz clamp).
-3. **Sea-level rise** (`coast.transgress`): sea rises until `--water` of the
-   map floods (bounded by `slr_min/max`), using the depression-filled surface,
-   so all flooded water is connected. Lower valleys become rias and islands.
+   model, `G`; one Gauss-Seidel pass when G = 0), linear diffusion, isotropic
+   threshold-slope limit (16-direction chamfer Lipschitz clamp).
+3. **Sea-level rise** (`coast.transgress`): the sea rises until `--water` of
+   the map floods (bounded by `slr_min/max`), using the depression-filled
+   surface, so all flooded water is connected. Lower valleys become rias.
 4. **Delta + rivers**: the largest river fills its drowned valley/bay with a
-   flat plain (`build_delta`, geodesic distance through the water); bays the
-   delta closes off silt up too. Drainage is then re-routed and the major
-   rivers picked (`select_rivers`), each with a graded floodplain profile.
-5. **Evolution after the rise** with river corridors pinned to the graded
-   profiles and deltas held.
+   flat plain (`build_delta`, geodesic distance through the water) and an
+   explicit falling course to the front; bays it closes off silt up.
+   Drainage is re-routed and the rivers picked (`select_rivers`, D8 loops
+   cut). Floodplain profile `coast.fp_profile`: fp_grad plus a concave-up
+   `fp_rise` over the wet reach, so the banks rise from ~1 m at the mouth to
+   ~12 m at the head (one water plane: an entrenched upper course stands in
+   for a river that climbs).
+5. **Evolution after the rise** with river corridors pinned to the profiles
+   and deltas held; then Danxia caprock mesas (`landforms.danxia`).
 6. **Valley floors** (`kernels.valley_fill`): alluvial fill by drainage area,
-   capped by local relief, then relaxed to a smooth harmonic surface.
+   capped by local relief, relaxed to a smooth harmonic surface; seams
+   between floors and hillsides rounded.
 7. **Upsample to 4 m**, light detail noise; the sea is the 0 m contour
-   (`sea_from_contour`, largest water body; corner-only sea links opened first
-   so narrow rias survive).
+   (`sea_from_contour`; corner-only sea links opened first so rias survive).
 8. **Fine incision at 4 m**: a short stream-power + diffusion run cuts gullies
    along the real drainage; cut depth bounded by `gully_*` below the coarse
    surface; flats get zero erodibility and no deposition (`G_fine = 0`).
-   Particle (droplet) erosion is optional (`--drops`, default 0).
-9. **Water**: sea shelf, small land floor, rivers carved below 0 m
-   (`rivers.carve_rivers`: natural depth 4 m at the mouth shallowing to 1.5 m,
-   meanders only where the floodplain is wide, guaranteed connection to the
-   sea), isolated pits filled.
+   Then tower karst (Poisson-disk towers, fengcong clusters) in its zone.
+9. **Water**: sea floor (`coast.seabed`: shallow silty shelf, deeper off rock;
+   one natural deep harbour in the most sheltered rocky bay, a bowl along its
+   shores plus a widening trough down mid-water to equally deep open sea),
+   karst islands, land floor; rivers carved below 0 m (`rivers.carve_rivers`):
+   - width = regime width (10 sqrt(A km^2), min 24 m) narrowing to half over
+     the top quarter of the wet reach, plus an exponential estuary funnel
+     (1.5x the mouth width over 0.3 of the wet reach), +-10% irregularity;
+   - depth 8 m at the mouth to 3 m at the head, capped by the median depth
+     of the bay (never deeper than the bay), the last 400 m fading to the sea
+     floor at the mouth;
+   - banks steepest at the water line (no flat shelf, which the game paints
+     as beach) and steepening upstream (slope 0.4 -> 1.0); cut banks steeper
+     and point bars gentler on bends;
+   - meanders only where the floodplain is wide; mild wandering elsewhere;
+   - the channel breaks through to the sea where it first comes within
+     `river_break_gap` of it (no strips or islands between river and sea);
+     a mouth on a narrow ria arm continues along it as an estuary; mouths
+     open like funnels; every carved pixel is checked to reach the sea.
+   Isolated pits filled.
 10. **Export**: `*_heightmap.png`, `*_settings.json` (import settings, slope
-    shares, rivers, non-default params), `*_preview.png`, `*_preview_crop.png`
-    (centre 4 km at 4 m/px); `--debug` adds stage previews and a pre-incision
-    dump.
+    shares, rivers, deep harbours, biome shares, non-default params),
+    biome masks (`*_biomes.png` 16-bit, `*_islands/_mountains/_volcano.png`;
+    coast biome only within `biome_coast_d` of the sea), `*_preview.png`,
+    `*_preview_crop.png`; `--debug` adds stage previews and a dump.
 
 Timing on this machine (Core Ultra 9 285H, 16 cores, RTX 5070 Laptop): 3585
-map ~68 s on the CPU, ~52 s with the GPU (rest is numba). A 1025 or 2049 map
-is a *different world scale* (4 or 8 km with the same relief), so judge the
-16 km map at 4097.
+map ~68 s on the CPU, ~52 s with the GPU (rest is numba); much slower while
+the game or other runs load the CPU. A 1025 or 2049 map is a *different
+world scale*, so judge maps at their real size.
 
 ### Tools
 
-`tools/contact_sheet.py --tag NAME --seeds 3 7 11 19 5 23 --jobs 6 [-- --set k=v]`
-runs seeds in parallel and writes `out/sheets/NAME.png` (tiles with slope and
-river stats, targets coloured) and `NAME.json`. `--image crop` shows the 4 m
-crops, `--reuse` skips finished seeds.
+- `tools/contact_sheet.py --tag NAME --seeds 3 7 11 19 5 23 --jobs 6 [-- --set k=v]`
+  runs seeds in parallel and writes `out/sheets/NAME.png` (tiles with slope
+  and river stats, targets coloured) and `NAME.json`. `--image crop` shows
+  the 4 m crops, `--reuse` skips finished seeds.
+- `tools/place_towns_industries.py --map PREFIX [--towns N] [--seed S]`
+  writes `PREFIX_towns_industries.lua` (editor import) and
+  `PREFIX_placement.png`: terrain-aware towns and all industries, no ports,
+  self-validating.
+- `tools/extract_game_files.py`: the game's zipped Lua/JSON to
+  `out/game_files/` for reading.
+
+Test set for the user: copy `heightmap`, `biomes` + 3 layer masks and
+`towns_industries.lua` into the userdata folders as `claude_s19_*` (with
+approval). Import: Tropical, Large 1:1, Min/Max from `_settings.json`, Water
+0; Biomes tab: the biomes image plus islands/mountains/volcano layers;
+Towns & Industries import; Main Street Connections, Generate, then save.
 
 ## Iterations
 
@@ -181,7 +275,7 @@ Previews in `docs/iterations/`.
     `a_c = 0` and the isotropic chamfer limit.
   - Particle erosion with a high `min_slope` carves long straight gullies on
     flats (the v2 coast scratches).
-- **v4** (tropical, current): paleo landscape + sea-level rise + delta, 4 m
+- **v4** (tropical): paleo landscape + sea-level rise + delta, 4 m
   incision, edge-pinned sea. `v4_tropical_16km.jpg`. Six seeds (3 5 7 11 19
   23): 46-52% of land under 3% slope, ~12% over 40%, peaks 770-1100 m, 2-3
   rivers holding 1.1-1.4 km^2 of water connected to the sea. Findings:
@@ -192,15 +286,30 @@ Previews in `docs/iterations/`.
     the filled floors.
   - A delta can close a bay into a lagoon that then drains nowhere; such
     water must silt up (or be connected) and rivers re-selected afterwards.
+- **v5-v7** (first in-game test, then Large 1:1, seed 19 canonical): the user
+  found v4 too flat with solid impassable mountain blocks. Composite
+  provinces (range in one area with passes, Danxia mesas by a caprock
+  transfer function since evolution dissected plateaus away, tower karst and
+  Ha Long islands), biome masks, silty shelf with one deep harbour, river
+  mouths blended into the sea floor and never deeper than the bay, explicit
+  delta courses and loop cutoffs (geodesic flow paths hooked on the delta),
+  funnel mouths, estuaries along narrow ria arms, placement tool. Seed 19:
+  36% of land < 3% slope, 27% > 40%, peaks ~830 m, 3 rivers.
+- **v8** (second in-game test of seed 19): karst praised. Fixed: sandy,
+  flat river banks (engine sand within 30 m of water; now steep banks rising
+  upstream, rock in the upper course), constant river width (now tapering
+  ~200 m -> ~15 m), a two-circle island at the middle river's mouth (river
+  ran along the shore; now breaks through), a dredged-looking harbour
+  channel (now a natural trough), too many towns (16) and a failed street
+  connection (MST check in the placement tool). GPU backend merged.
+  Corridor edges still leave low terraces (~1.5 m) beside the rivers.
 
 ## Next steps
 
-1. Import a 4097 map into a **Tropical** Very Large editor map (Min/Max from
-   `_settings.json`, Water 0). Check in game: the navigable-waters layer on the
-   rivers and bays (river depth 4 m at the mouth to 1.5 m upstream, unknown
-   game threshold), coast and delta look, any artifacts, town placement.
-2. Steep land is ~12% (target < 10%); `frac_mtn` lowers it.
-3. Optional: biome masks (forest on steep slopes, paddy/farmland on flats,
-   mangroves on the delta front) once the mask format is known.
-4. GPU offload of the 4 m array stages is done (`xp.py`); GPU diffusion and
-   slope limit were not worth it. Further speed must come from numba.
+1. In game (v8): river banks (rock vs sand), navigability of the 1.3-2.4 m
+   deep rivers (they follow the shallow bay depth) and the harbour, street
+   and industry connections with the new placement.
+2. Thought experiments asked by the user (not started): an offshore
+   Hong Kong / Lamma-style island with a town (needs more sea; easier on a
+   1:2 map), and Large 1:2 support (generalise the square-grid assumptions).
+3. Optional: mangroves on the delta front, finer biome detail.

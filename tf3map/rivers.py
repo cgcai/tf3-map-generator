@@ -8,12 +8,14 @@ from scipy.spatial import cKDTree
 
 from . import xp
 from .common import PX_FINE, UPSAMPLE, log
-from .coast import sea_geodesic
+from .coast import fp_profile, sea_geodesic
 from .kernels import main_donor
 from .noise import smoothstep
 
 SEA_RUN = 300.0     # the centreline starts this far (m) out to sea from the coarse mouth ...
 HEAD_RUN = 400.0    # ... and ends this far past the head of the wet reach
+BED_P = 1.6         # underwater bank shape: depth ~ 1 - t^BED_P from the core edge to the water line
+BANK_EXT = 40.0     # the cut continues this far (m) past the bank top, still rising
 
 
 def _cut_loops(ys, xs, dx, r_m, ratio):
@@ -67,12 +69,10 @@ def select_rivers(h, ocean, A, rcv, dxc, P):
         s = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(ys), np.diff(xs)) * dxc)])
         if s[-1] < P["river_min_len"]:
             continue
-        # Graded floodplain: rises fp_grad m/m from fp_mouth over the wet
-        # reach (where the bed is cut below the 0 m water plane), then three
-        # times steeper over a short pinned reach upstream of it.
+        # graded floodplain over the wet reach and a short pinned reach upstream
         L_w = min(P["river_wet_frac"] * s[-1], P["river_wet_max"])
         L_pin = min(L_w + P["river_pin_extra"], s[-1])
-        z_fp = P["fp_mouth"] + P["fp_grad"] * np.minimum(s, L_w) + 3 * P["fp_grad"] * np.maximum(s - L_w, 0)
+        z_fp = fp_profile(s, L_w, P)
         rivers.append({"ys": ys, "xs": xs, "s": s, "A": Af[path], "h_nat": h.ravel()[path].copy(),
                        "L_w": L_w, "L_pin": L_pin, "z_fp": z_fp})
     return rivers
@@ -95,27 +95,47 @@ def river_corridors(shape, ocean, rivers, dxc, P):
     return pinned, zmap[iy, ix]
 
 def _cross_section(s, width, L_w, P, d0=None):
-    """Channel cross-section along a centreline: bed and bank levels (m),
-    half-width of the flat core and run of the bank slope (m). The bed is
-    deepest at the mouth (river_depth), shallows linearly to
-    river_depth_head at the head of the wet reach, ends there over a short
-    taper and then fades into the floodplain. The bank is a smoothstep from
-    the core edge to the floodplain, never steeper than river_bank_slope,
-    placed so that the waterline sits at half the water width."""
+    """Channel cross-section along a centreline: bed and bank-top levels
+    (m), half water width (m), bank slope at the water line (m/m) and the
+    reach of the bank top from the centre line (m). The bed is deepest at
+    the mouth (river_depth), shallows linearly to river_depth_head at the
+    head of the wet reach, ends there over a short taper and then rises to
+    the floodplain (a dry creek bed). The bank top is the graded floodplain,
+    which rises upstream; the banks steepen upstream from
+    river_bank_slope_lo to _hi, so the river runs between low sandy banks
+    on the delta and between high steep ones in its upper course."""
     d0 = P.get("river_depth", 5.0) if d0 is None else d0
     d1 = min(P.get("river_depth_head", 1.5), d0)
     tp = P.get("river_head_taper", 300.0)
     depth = d1 + (d0 - d1) * (1.0 - np.clip(s / L_w, 0.0, 1.0))
-    bank = P["fp_mouth"] + P["fp_grad"] * np.clip(s, 0.0, None)
+    bank = fp_profile(s, L_w, P)
     wet = smoothstep(L_w + 0.25 * tp, L_w - 0.75 * tp, s)
     bed = 0.6 - (depth + 0.6) * wet
     bed = bed + (bank - 0.3 - bed) * smoothstep(L_w + 0.25 * tp, max(L_w + HEAD_RUN, L_w + 0.25 * tp + 50.0), s)
-    rise = bank - bed
-    run = np.maximum(P["river_bank_w"] + 0.25 * width, 1.5 * rise / P.get("river_bank_slope", 1.0 / 3.0))
-    q = np.clip(-bed / rise, 0.0, 1.0)                     # waterline, as a fraction of the rise
-    u0 = 0.5 - np.sin(np.arcsin(1.0 - 2.0 * q) / 3.0)      # ... and of the run (inverse smoothstep)
-    core = np.maximum(0.5 * width - u0 * run, 0.0)
-    return bed, bank, core, run
+    lo, hi = P["river_bank_slope_lo"], P["river_bank_slope_hi"]
+    S = lo + (hi - lo) * smoothstep(0.1 * L_w, 0.9 * L_w, s)
+    hw = 0.5 * width
+    reach = hw + 2.0 * np.maximum(bank - np.maximum(bed, 0.0), 0.0) / S
+    return bed, bank, hw, S, reach
+
+
+def _bank_profile(X, d, bed, bank, hw, S, core_frac):
+    """Height at distance d (m) from the centre line for a cross-section
+    (per pixel arrays, backend module X). Under water the bed rises from a
+    flat core as 1 - t^BED_P, reaching the water line (or, on a dry creek
+    bed, the bed's edge) with slope S; above it the bank keeps slope S at
+    the water's edge (no flat shelf there, which the game paints as beach)
+    and rounds off to the bank top over 2 rise / S; past the top the cut
+    continues rising at S, so it meets higher ground without a step."""
+    z_w = X.maximum(bed, 0.0)
+    rise = X.maximum(bank - z_w, 0.0)
+    ra = X.maximum(2.0 * rise / S, PX_FINE)
+    core = X.maximum(hw - BED_P * (z_w - bed) / S, core_frac * hw)
+    t = X.clip((d - core) / X.maximum(hw - core, 1e-3), 0.0, 1.0)
+    under = bed + (z_w - bed) * t ** BED_P
+    u = X.clip((d - hw) / ra, 0.0, 1.0)
+    above = z_w + rise * (1.0 - (1.0 - u) ** 2) + S * X.maximum(d - hw - ra, 0.0)
+    return X.where(d <= hw, under, above)
 
 def _smooth_min(a, win):
     """A smooth lower envelope of `a` over windows of `win` samples."""
@@ -235,13 +255,27 @@ def river_centerline(r, rng, P):
     ny, nx = tx / tl, -ty / tl
     kap = np.gradient(np.unwrap(np.arctan2(ty, tx)), ua)        # axis curvature (1/m)
     wb = base_width(A)
-    width = wb + P["estuary_w"] * np.exp(-np.maximum(s, 0) / L_e)
     lam = lam_k * wb                                           # valley meander wavelength (m)
+    # Water width: the regime width of the river (wb ~ sqrt(A)), narrowing
+    # to a creek over the top of the wet reach, plus a funnel-shaped
+    # estuary converging exponentially upstream from the mouth (with one
+    # water plane the whole wet reach is tidal water) and some irregularity
+    # over a few channel widths.
+    wb0 = float(wb[np.argmin(np.abs(s))])
+    L_b = max(L_e, P.get("estuary_frac", 0.3) * L_w)
+    hf = P.get("river_head_w", 0.5)
+    head = hf + (1.0 - hf) * smoothstep(L_w, (1.0 - P.get("river_head_frac", 0.25)) * L_w, s)
+    wrng = np.random.default_rng(int(r["s"][-1]) + 7919)        # own stream: the meanders stay as they were
+    xw = np.concatenate([[0.0], np.cumsum(np.diff(ua) / wb[1:])])
+    gw = np.arange(0.0, xw[-1] + 1.0, 0.25)
+    nzw = ndimage.gaussian_filter1d(wrng.standard_normal(gw.size), 6.0 / 0.25)
+    irr = 1.0 + P.get("river_w_noise", 0.1) * np.interp(xw, gw, nzw / (nzw.std() + 1e-12))
+    width = (wb * head + P.get("estuary_k", 1.5) * wb0 * np.exp(-np.maximum(s, 0) / L_b)) * np.clip(irr, 0.7, 1.3)
 
     # room for meandering: the bank top must stay inside the corridor, and
     # offsets stay well inside the radius of tight valley bends
-    _, _, core, run = _cross_section(s, width, L_w, P)
-    edge = np.maximum(0.5 * width + P.get("meander_margin", 15.0), core + run)
+    reach = _cross_section(s, width, L_w, P)[4]
+    edge = np.maximum(0.5 * width + P.get("meander_margin", 15.0), np.minimum(reach, 0.5 * width + 60.0))
     room = np.clip(np.minimum(w_fp - edge - dev, 0.7 / (np.abs(kap) + 1e-9)), 0.0, None)
     fade = smoothstep(0.25 * L_e, 1.25 * L_e, s) * smoothstep(L_w + 200.0, L_w - max(600.0, 2.0 * lam[-1]), s)
     du = ua[-1] / (ua.size - 1)
@@ -295,16 +329,33 @@ def _reach_sea(y, x, s, width, L_w, ocean, sea, P, name):
     iy, ix, wet, hit = wet_in_sea(y, x, s, width)
     if not wet.any():
         return y, x, s, width, s[0]
-    if not hit.any():
-        if not sea:
-            sea.extend(_nearest_sea(ocean))
-        d, oy, ox = sea
+    if not sea:
+        sea.extend(_nearest_sea(ocean))
+    d, oy, ox = sea
+    gy, gx = -np.gradient(ndimage.gaussian_filter1d(y, 4.0)), -np.gradient(ndimage.gaussian_filter1d(x, 4.0))
+    s_brk = min(0.35 * L_w, P.get("river_break_s", 2500.0))
+    ds = d[iy, ix] * PX_FINE
+    if hit.any():
+        c = np.nonzero(hit & (s <= s_brk))[0]
+        jc = int((c if c.size else np.nonzero(hit)[0]).max())
+        j = None
+    else:
         # leave where the sea is close, ahead rather than behind, near the mouth
-        gy, gx = -np.gradient(ndimage.gaussian_filter1d(y, 4.0)), -np.gradient(ndimage.gaussian_filter1d(x, 4.0))
         ey, ex = oy[iy, ix] - y, ox[iy, ix] - x
         cos_a = (gy * ey + gx * ex) / (np.hypot(gy, gx) * np.hypot(ey, ex) + 1e-12)
-        cost = np.where(wet, d[iy, ix] * PX_FINE * (2.0 - cos_a) + 0.25 * np.abs(s), np.inf)
-        j = int(np.argmin(cost))
+        cost = np.where(wet, ds * (2.0 - cos_a) + 0.25 * np.abs(s), np.inf)
+        j = jc = int(np.argmin(cost))
+    # Near its mouth, a channel that runs on along the shore breaks through
+    # to the sea where it first comes close; the stretch below would leave a
+    # strip, or an island, of land between river and sea.
+    idx = np.arange(len(s))
+    brk = (wet & (idx > jc) & (s <= s_brk) & (ds - 0.5 * width < P.get("river_break_gap", 200.0))
+           & ((idx - jc) * PX_FINE > 2.0 * ds + 150.0))
+    if brk.any():
+        j = int(np.nonzero(brk)[0].max())
+        log(f"  {name}: breaks through to the sea {ds[j]:.0f} m away instead of running "
+            f"{(j - jc) * PX_FINE:.0f} m along the shore")
+    if j is not None:
         p0 = np.array([y[j], x[j]])
         p1 = np.array([oy[iy[j], ix[j]], ox[iy[j], ix[j]]], float)
         e1 = p1 - p0
@@ -325,10 +376,10 @@ def _reach_sea(y, x, s, width, L_w, ocean, sea, P, name):
         x = np.concatenate([np.interp(tq, sl, seg[:, 1]), x[j:]])
         s = np.concatenate([s[j] - tq * PX_FINE, s[j:]])
         width = np.concatenate([np.full(tq.size, width[j]), width[j:]])
-        log(f"  {name}: wet channel short of the sea, joined to it by a {sl[-1] * PX_FINE:.0f} m reach")
+        log(f"  {name}: channel joined to the sea by a {sl[-1] * PX_FINE:.0f} m reach")
         iy, ix, wet, hit = wet_in_sea(y, x, s, width)
     # cut back to the first contact with the sea coming down from the head
-    c = np.nonzero(hit & (s <= min(0.3 * L_w, 1000.0)))[0]
+    c = np.nonzero(hit & (s <= s_brk))[0]
     if c.size == 0:
         c = np.nonzero(hit)[0]
     j = c.max() if c.size else 0
@@ -405,7 +456,7 @@ def carve_rivers(h, ocean, rivers, rng, P):
     n = h.shape[0]
     mark = np.zeros(h.shape, bool)
     idx_map = np.full(h.shape, -1, np.int32)
-    attr, rid = [], []          # per centreline sample: bed, bank, core, run; river index
+    attr, rid = [], []          # per centreline sample (see _carve); river index
     mouths = []                 # per river: mouth pixel (y, x) and water width there (m)
     sea = []
     base = 0
@@ -421,8 +472,8 @@ def carve_rivers(h, ocean, rivers, rng, P):
         bay = h[max(0, cy - rb):cy + rb + 1, max(0, cx - rb):cx + rb + 1]
         bayoc = ocean[max(0, cy - rb):cy + rb + 1, max(0, cx - rb):cx + rb + 1]
         bay_depth = float(np.median(-bay[bayoc])) if bayoc.any() else P["river_depth"]
-        bed, bank, core, run = _cross_section(s, width, r["L_w"], P,
-                                              d0=float(np.clip(bay_depth, 1.0, P["river_depth"])))
+        bed, bank, hw, S, _ = _cross_section(s, width, r["L_w"], P,
+                                             d0=float(np.clip(bay_depth, 1.0, P["river_depth"])))
         # The channel's last stretch rises to the depth of the water right
         # at the mouth, so it blends into the shelf (a natural mouth bar) or
         # stays deep into a harbour, instead of ending in a deep pit.
@@ -432,9 +483,16 @@ def carve_rivers(h, ocean, rivers, rng, P):
         sea_bed = float(np.median(win[winoc])) if winoc.any() else -P["shelf_z0"]
         t = smoothstep(s_c, s_c + P.get("river_mouth_fade", 400.0), s)
         bed = np.minimum(bed, 0.0) * t + min(sea_bed, -0.3) * (1.0 - t)
-        attr.append(np.column_stack((bed, bank, core, run)))
+        # bends: curvature vector (towards the inside) and tightness
+        # (width / radius); the outer bank is cut steep, the inner one is a
+        # gentle point bar
+        sg = max(2.0, 0.5 * float(np.median(width)) / PX_FINE)
+        sy, sx = ndimage.gaussian_filter1d(y, sg, mode='nearest'), ndimage.gaussian_filter1d(x, sg, mode='nearest')
+        c2y, c2x = np.gradient(np.gradient(sy)), np.gradient(np.gradient(sx))
+        tight = np.clip(P.get("river_bend_k", 1.2) * width / PX_FINE * np.hypot(c2y, c2x), 0.0, 1.0)
+        attr.append(np.column_stack((bed, bank, hw, S, y, x, c2y, c2x, tight)))
         rid.append(np.full(len(s), i))
-        mouths.append((cy, cx, float(width[0])))
+        mouths.append((cy, cx, min(float(width[0]), P.get("funnel_w_max", 90.0))))
         iy = np.clip(np.round(y).astype(int), 0, n - 1)
         ix = np.clip(np.round(x).astype(int), 0, n - 1)
         idx_map[iy, ix] = base + np.arange(len(s))
@@ -443,14 +501,14 @@ def carve_rivers(h, ocean, rivers, rng, P):
     del sea
     if not attr:
         return h, 0
-    return _carve(h, ocean, mark, idx_map, np.concatenate(attr), np.concatenate(rid), mouths)
+    return _carve(h, ocean, mark, idx_map, np.concatenate(attr), np.concatenate(rid), mouths, P)
 
 @xp.stage
-def _carve(h, ocean, mark, idx_map, attr, rid, mouths):
+def _carve(h, ocean, mark, idx_map, attr, rid, mouths, P):
     """Carve the channel cross-sections around the marked centreline pixels
-    (idx_map: their sample index into attr = bed, bank, core, run; rid:
-    river per sample), open the mouths and check the water is connected to
-    the sea."""
+    (idx_map: their sample index into attr = bed, bank, half width, bank
+    slope, centre y, x, curvature y, x, bend tightness; rid: river per
+    sample), open the mouths and check the water is connected to the sea."""
     X = xp.np
     n = h.shape[0]
     h = xp.dev(h)
@@ -460,12 +518,18 @@ def _carve(h, ocean, mark, idx_map, attr, rid, mouths):
     k = xp.dev(idx_map)[jy, jx]
     del jy, jx
     d *= PX_FINE
-    near = d < (attr[:, 2] + attr[:, 3])[k] + PX_FINE
+    asym = P.get("river_bend_asym", 0.7)
+    bed, bank, hw, S = attr[:, 0], attr[:, 1], attr[:, 2], attr[:, 3]
+    reach = hw + 2.0 * X.maximum(bank - X.maximum(bed, 0.0), 0.0) / S * float(np.exp(asym)) + BANK_EXT
+    near = d < reach[k] + PX_FINE
     kn = k[near]
     del k
-    bed, bank, core, run = attr[kn].T
-    prof = bed + (bank - bed) * smoothstep(core, core + run, d[near])
-    del d
+    a = attr[kn]
+    py, px = X.nonzero(near)
+    inside = (py - a[:, 4]) * a[:, 6] + (px - a[:, 5]) * a[:, 7] > 0
+    S_px = a[:, 3] * X.exp(asym * a[:, 8] * X.where(inside, -1.0, 1.0))
+    prof = _bank_profile(X, d[near], a[:, 0], a[:, 1], a[:, 2], S_px, P.get("river_core_frac", 0.3))
+    del d, a, py, px, inside, S_px
     hn = h[near]
     out = h.copy()
     out[near] = X.minimum(hn, prof)
