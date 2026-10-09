@@ -10,12 +10,14 @@ from scipy import ndimage
 
 from .common import PX_FINE, UPSAMPLE, log
 from .evolve import evolve
-from .kernels import priority_flood, flow_routing, valley_fill, diffuse, thermal, hydraulic
+from .kernels import priority_flood, flow_routing, valley_fill, diffuse, hydraulic
+from .landforms import danxia
 from .layout import make_layout
 from .noise import spectral_noise, smoothstep, brush
 from .params import PARAMS
 from .render import colorize, dbg_crop, write_png16
-from .coast import transgress, build_delta, finish_river, open_diagonals, sea_from_contour
+from .biomes import biome_maps, write_biomes
+from .coast import transgress, build_delta, finish_river, open_diagonals, sea_from_contour, seabed
 from .rivers import select_rivers, river_corridors, carve_rivers, fill_isolated_water
 
 
@@ -35,7 +37,7 @@ def generate(args, P):
     log(f"layout: paleo sea {ocean_p.mean() * 100:.0f}%")
 
     # 2. landscape evolution graded to the paleo coast
-    s_c = math.tan(math.radians(P["s_c_deg"]))
+    s_c = zones["s_c"]
     n2 = min(P["steps_pinned"], P["steps"] - 1)
     hc, _, _, _ = evolve(h0, ocean_p, U, K, zones["kd"], P["G"], s_c, dxc,
                                  P["steps"] - n2, P["dt"], P["a_c"])
@@ -87,6 +89,9 @@ def generate(args, P):
     if args.debug:
         Image.fromarray(colorize(hc, dxc)).save(f"{args.out}_dbg1_evolved.png")
 
+    # 5b. caprock mesas on the red-bed zone
+    hc = danxia(hc, zones["plat"], ocean_c, dxc, P)
+
     # 6. alluvial valley floors, at most fill_relief of the local valley depth
     hf, order, _ = priority_flood(hc.ravel(), ocean_c.ravel(), nc, nc, 1e-4)
     rcv, dr, Af = flow_routing(hf, ocean_c.ravel(), order, nc, nc, dxc)
@@ -124,6 +129,8 @@ def generate(args, P):
     h = ndimage.map_coordinates(hc, [yy, xx], order=3, mode='nearest', prefilter=True)
     fpw = np.clip(ndimage.map_coordinates(flat_c, [yy, xx], order=1, mode='nearest'), 0.0, 1.0)
     Kf = ndimage.map_coordinates(K, [yy, xx], order=1, mode='nearest') * (P["k_fine"] / P["k"])
+    plat_f = np.clip(ndimage.map_coordinates(zones["plat"], [yy, xx], order=1, mode='nearest'), 0.0, 1.0)
+    mtn_f = np.clip(ndimage.map_coordinates(zones["mtn"], [yy, xx], order=1, mode='nearest'), 0.0, 1.0)
     del yy, xx
     gy, gx = np.gradient(h, PX_FINE)
     slope = np.hypot(gx, gy)
@@ -155,7 +162,8 @@ def generate(args, P):
     floor = h - np.clip(P["gully_d0"] + P["gully_d_slope"] * slope_s, 0.0, P["gully_d_max"])
     floor[ocean] = -1e9
     h, _, _, _ = evolve(h, ocean, np.zeros_like(h), Kf, P["kd_fine"], P["G_fine"],
-                        math.tan(math.radians(P["s_c_fine_deg"])), PX_FINE, P["steps_fine"], P["dt_fine"],
+                        np.tan(np.radians(P["s_c_fine_deg"] + (P["plateau_cliff_deg"] - P["s_c_fine_deg"]) * plat_f)),
+                        PX_FINE, P["steps_fine"], P["dt_fine"],
                         0.0, floor=floor, label="fine incision")
     del Kf, floor, slope_s
     if args.drops > 0:
@@ -168,18 +176,16 @@ def generate(args, P):
         h = h * keep_w + hn * H * (1.0 - keep_w)
         del hn, keep_w
         log(f"hydraulic erosion: {nd:,} droplets")
-    thermal(h, ocean, math.tan(math.radians(38)) * PX_FINE, 0.5, 4)
     if args.debug:
         dbg_crop(h, ocean, f"{args.out}_dbg3_eroded")
 
     # 5. water
-    d_sea = ndimage.distance_transform_edt(ocean) * PX_FINE
-    h_sea = -(1.5 + 28.0 * (1.0 - np.exp(-d_sea / 1500.0)))
-    h = np.where(ocean, np.minimum(h, h_sea), h)
+    h, harbours = seabed(h, ocean, rivers, PX_FINE, P)
+    log(f"sea floor: {len(harbours)} natural deep-water harbour(s)")
     d_land = ndimage.distance_transform_edt(~ocean) * PX_FINE
     floor = np.minimum(0.3 + 0.002 * d_land, 0.8)
     h = np.where(ocean, h, np.maximum(h, floor))
-    del d_sea, d_land, floor, h_sea
+    del d_land, floor
     h, n_wet = carve_rivers(h, ocean, rivers, rng, P)
     h = fill_isolated_water(h, ocean)
     h = ndimage.gaussian_filter(h, 0.6)
@@ -208,10 +214,17 @@ def generate(args, P):
                              "<8%": round(float((s < 0.08).mean()), 3),
                              ">40%": round(float((s > 0.40).mean()), 3)},
         "river_water_km2": round(n_wet * PX_FINE ** 2 / 1e6, 2),
+        "deep_harbours_xy_m": [[round(x * PX_FINE - (n - 1) * PX_FINE / 2), round((n - 1) * PX_FINE / 2 - y * PX_FINE)]
+                               for x, y in harbours],
         "rivers": [{"mouth_area_km2": round(float(r["A"][0]) / 1e6, 1),
                     "wet_reach_km": round(r["L_w"] / 1000, 1)} for r in rivers],
         "params": {k: P[k] for k in P if P[k] != PARAMS[k]},
     }
+    with open(f"{args.out}_settings.json", "w") as f:
+        json.dump(stats, f, indent=2)
+    b, layers = biome_maps(h, ocean, mtn_f, plat_f, PX_FINE, P)
+    write_biomes(args.out, b, layers)
+    stats["biome_share"] = {str(i): round(float((b == i).mean()), 3) for i in range(5)}
     with open(f"{args.out}_settings.json", "w") as f:
         json.dump(stats, f, indent=2)
     step = max(1, n // 2048)

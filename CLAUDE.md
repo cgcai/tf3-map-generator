@@ -30,6 +30,9 @@ generator (`.gen.lua` + node tree) is explicitly **not** required.
 - **No dredged or graded approaches by default.** Rivers and coasts keep
   their natural depths; part of the game is the player dredging channels and
   choosing where to cut passes.
+- **No port/harbour sites.** Ports are player-built and siting them is part
+  of the challenge. When generating towns/industries, fishing grounds and
+  other (onWater) industries are fine.
 - **Meanders only on wide soft alluvium** (deltas, broad plains). In valleys
   confined by hills a river follows the valley with mild irregular wandering.
 - Water Level in the import is always **0 m** (the wiki's recommendation).

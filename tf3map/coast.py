@@ -13,7 +13,8 @@ from numba import njit
 from scipy import ndimage
 
 from .kernels import DD, DX, DY, _pop, _push, priority_flood
-from .noise import spectral_noise
+from .common import UPSAMPLE as UPS_C
+from .noise import smoothstep, spectral_noise
 
 
 def finish_river(r, P, z_mouth=None):
@@ -159,3 +160,94 @@ def build_delta(h, ocean, river, rng, dxc, P):
         delta |= cut
 
     return h, ocean, delta
+
+
+def _shelter(land, r_cells, n_dir=16):
+    """Share of directions in which land lies within r_cells (map edges
+    count as open sea)."""
+    ny, nx = land.shape
+    pad = r_cells + 1
+    L = np.pad(land, pad, constant_values=False)
+    hits = np.zeros((ny, nx), np.int32)
+    for k in range(n_dir):
+        a = 2 * np.pi * k / n_dir
+        hit = np.zeros((ny, nx), bool)
+        for t in range(2, r_cells + 1, 2):
+            dy = int(round(t * np.sin(a)))
+            dx = int(round(t * np.cos(a)))
+            hit |= L[pad + dy:pad + dy + ny, pad + dx:pad + dx + nx]
+        hits += hit
+    return hits / n_dir
+
+
+def seabed(h, ocean, rivers, px, P):
+    """Natural sea floor of a silty South China coast: shallow everywhere,
+    a little deeper off rocky shores, shallow bars off river mouths (the
+    shelf is shallow where the channels end). Natural deep-water harbours
+    are rare: up to n_harbours sheltered bays among rocky headlands get a
+    deep basin and a deep channel to open water. Returns new heights and
+    the harbour sites (x, y in fine pixels)."""
+    n = h.shape[0]
+    d, (iy, ix) = ndimage.distance_transform_edt(ocean, return_indices=True)
+    d *= px
+    land = ~ocean
+    gy, gx = np.gradient(ndimage.gaussian_filter(np.where(land, h, 0.0), 40.0 / px), px)
+    rock = smoothstep(0.08, 0.35, np.hypot(gx, gy)[iy, ix])
+    del iy, ix, gy, gx
+    depth = (P["shelf_z0"] + P["shelf_near"] * (1.0 - np.exp(-d / P["shelf_near_len"]))
+             + P["shelf_far"] * (1.0 - np.exp(-d / P["shelf_far_len"]))
+             + P["shelf_rock"] * rock * (1.0 - np.exp(-d / 60.0)))
+    out = np.where(ocean, -depth, h)
+
+    # deep-water harbours, chosen on a 16 m grid
+    s = 4
+    oc = ocean[::s, ::s]
+    dc = d[::s, ::s]
+    rk = rock[::s, ::s]
+    shel = _shelter(~oc, int(2500.0 / (px * s)))
+    score = np.where(oc & (dc > 30.0) & (dc < 500.0), shel * (0.4 + 0.6 * rk), 0.0)
+    yy, xx = np.mgrid[0:oc.shape[0], 0:oc.shape[1]]
+    for r in rivers:                                   # not in front of river mouths
+        my, mx = r["ys"][0] * UPS_C, r["xs"][0] * UPS_C
+        score[np.hypot(yy * s - my, xx * s - mx) * px < 2500.0] = 0.0
+    sites = []
+    for _ in range(P["n_harbours"]):
+        j = int(np.argmax(score))
+        if score.flat[j] < P["harbour_min_shelter"]:
+            break
+        cy, cx = divmod(j, oc.shape[1])
+        sites.append((cx * s, cy * s))
+        score[np.hypot(yy - cy, xx - cx) * px * s < 4000.0] = 0.0
+    if not sites:
+        return out, sites
+    basin_c = np.zeros_like(oc)
+    base_c = depth[::s, ::s]
+    for cx, cy in sites:
+        g = sea_geodesic(oc, np.zeros(oc.shape), np.array([(cy // s) * oc.shape[1] + cx // s], np.int64),
+                         px * s, 1.0)
+        basin_c |= g < P["harbour_radius"]
+        # deep channel: walk down the distance field from the nearest open
+        # deep water back to the basin
+        deep = np.isfinite(g) & (base_c > P["harbour_depth"] * 0.8)
+        if deep.any():
+            k = int(np.argmin(np.where(deep, g, np.inf)))
+            py, pxx = divmod(k, oc.shape[1])
+            for _ in range(4 * oc.shape[0]):
+                basin_c[py, pxx] = True
+                best = (g[py, pxx], py, pxx)
+                for ddy in (-1, 0, 1):
+                    for ddx in (-1, 0, 1):
+                        qy, qx = py + ddy, pxx + ddx
+                        if 0 <= qy < oc.shape[0] and 0 <= qx < oc.shape[1] and g[qy, qx] < best[0]:
+                            best = (g[qy, qx], qy, qx)
+                if best[1:] == (py, pxx) or best[0] < P["harbour_radius"]:
+                    break
+                py, pxx = best[1], best[2]
+    basin_c = ndimage.binary_dilation(basin_c, iterations=max(1, int(P["harbour_channel_w"] / (2 * px * s))))
+    basin = np.kron(basin_c, np.ones((s, s), bool))[:n, :n]
+    basin = np.pad(basin, ((0, n - basin.shape[0]), (0, n - basin.shape[1])), mode='edge') & ocean
+    # blend the deep water in softly: a trough, not a dredged trench
+    w = smoothstep(0.05, 0.6, ndimage.gaussian_filter(basin.astype(np.float32), 90.0 / px))
+    deep_h = -P["harbour_depth"] * (1.0 - np.exp(-d / 25.0))
+    out = np.where(ocean, np.minimum(out, out + w * (deep_h - out)), out)
+    return out, sites

@@ -61,30 +61,56 @@ def make_layout(nc, rng, dxc, P):
     def lq(f, q):
         return float(np.quantile(f[land], q))
 
+    # Terrain provinces, placed relative to the sea edge: `across` runs from
+    # the sea edge (0) to the opposite edge (1), `along` parallel to the
+    # coast. A composite of South China / SE Asian landscapes: the ranges
+    # in one inland area, tower karst (Guilin) in a lowland basin on the
+    # other side, red-bed mesas (Danxiashan) between, granite hill country
+    # and basins elsewhere, rias and a delta on the coast.
+    across = d_edge / side_m
+    along = [yy, xx, yy, xx][edge] * dxc / side_m
+    side = rng.choice([0.27, 0.73])                    # mountains on one side ...
+
+    def province(ca, cl, ra, rl):
+        """Smooth province mask: a noise-warped ellipse in (across, along)."""
+        nz = spectral_noise(nc, rng, beta=3.0, lmax=8000 / dxc, lmin=1500 / dxc, pad=1.3)
+        e = np.hypot((across - ca) / ra, (along - cl) / rl) + 0.22 * nz
+        return 1.0 - smoothstep(0.75, 1.1, e)
+
+    mreg = province(P["mtn_across"], side, P["mtn_ra"], P["mtn_rl"])
+    karst = province(P["karst_across"], 1.0 - side, P["karst_ra"], P["karst_rl"])   # ... karst on the other
+    plat = province(P["danxia_across"], 0.5 + 0.15 * (side - 0.5), P["danxia_ra"], P["danxia_rl"])
+    plat *= (1.0 - mreg) * (1.0 - karst) * (dist_in > 2500.0)
+    karst *= 1.0 - mreg
+
     region = spectral_noise(nc, rng, beta=3.0, lmax=side_m * 0.6 / dxc, pad=1.3)
     inland = smoothstep(0.0, side_m * 0.65, dist_in) + 0.2 * region
 
     # Granite hill massifs and the lowland basins between them, elongated
     # along the trend. Near the coast the basins become bays, inland they
-    # become flat valley plains.
+    # become flat valley plains; the karst province is one such plain.
     hm = spectral_noise(nc, rng, beta=3.0, lmax=9000 / dxc, lmin=1800 / dxc, pad=1.3,
                         aniso=(trend, 1.8))
     hm = warp(hm, wy, wx, nc * 0.03)
     zh = inland + P["basin_amp"] * hm
     q0 = lq(zh, P["frac_low"])
-    hill = smoothstep(q0 - 0.07, q0 + 0.07, zh)
+    hill = smoothstep(q0 - 0.07, q0 + 0.07, zh) * (1.0 - karst)
 
-    # ranges: elongated massifs along the trend, weighted inland
-    rm = spectral_noise(nc, rng, beta=3.0, lmax=14000 / dxc, lmin=2500 / dxc, pad=1.3,
-                        aniso=(trend, 2.5))
+    # The ranges fill their province with ridges along the trend; uplift
+    # varies along each ridge, so crests have saddles and valleys reach far
+    # in: passes, not solid blocks.
+    rm = spectral_noise(nc, rng, beta=3.0, lmax=14000 / dxc, lmin=3000 / dxc, pad=1.3,
+                        aniso=(trend, P["range_aniso"]))
     rm = warp(rm, wy, wx, nc * 0.03)
-    zm = inland + 0.45 * rm
-    mtn = smoothstep(lq(zm, 1.0 - 1.5 * P["frac_mtn"]), lq(zm, 1.0 - 0.3 * P["frac_mtn"]), zm)
+    mtn = mreg ** 1.5 * (0.45 + 0.55 * smoothstep(-1.0, 1.0, rm))
+    sad = spectral_noise(nc, rng, beta=2.6, lmax=6000 / dxc, lmin=1500 / dxc, pad=1.3,
+                         aniso=(trend + math.pi / 2, 1.5))
+    saddle = 1.0 - P["saddle_depth"] * smoothstep(-0.2, 1.2, sad)
 
     hn = spectral_noise(nc, rng, beta=2.6, lmax=7000 / dxc, lmin=2000 / dxc, pad=1.3,
                         aniso=(trend, 1.5))
     U = (P["u_low"] + (P["u_hill"] - P["u_low"]) * hill * np.clip(1.0 + 0.35 * hn, 0.3, 2.0)
-         + P["u_mtn"] * mtn ** 2)
+         + P["u_mtn"] * mtn ** 2 * saddle)
     U[ocean] = 0.0
 
     # rock erodibility: strata striking along the trend + blotches; the
@@ -104,6 +130,8 @@ def make_layout(nc, rng, dxc, P):
 
     # hillslope diffusivity: rounded hills, sharp finely dissected ranges
     kd = P["kd"] + (P["kd_mtn"] - P["kd"]) * mtn
-    zones = {"hill": hill, "mtn": mtn, "dist_in": dist_in, "kd": kd,
+    s_c = np.full(kd.shape, math.tan(math.radians(P["s_c_deg"])))
+    zones = {"hill": hill, "mtn": mtn, "plat": plat, "karst": karst, "dist_in": dist_in, "kd": kd,
+             "s_c": s_c, "across": across, "along": along, "karst_along": 1.0 - side,
              "theta": theta, "trend": trend, "edge": edge}
     return ocean, U, K, h0, zones
