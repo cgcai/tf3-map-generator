@@ -10,11 +10,12 @@ from scipy import ndimage
 
 from .common import PX_FINE, UPSAMPLE, log
 from .evolve import evolve
-from .kernels import priority_flood, flow_routing, valley_fill, thermal, hydraulic
+from .kernels import priority_flood, flow_routing, valley_fill, diffuse, thermal, hydraulic
 from .layout import make_layout
 from .noise import spectral_noise, smoothstep, brush
 from .params import PARAMS
 from .render import colorize, dbg_crop, write_png16
+from .coast import transgress, build_delta, finish_river, open_diagonals, sea_from_contour
 from .rivers import select_rivers, river_corridors, carve_rivers, fill_isolated_water
 
 
@@ -29,63 +30,99 @@ def generate(args, P):
     rng = np.random.default_rng(args.seed)
     log(f"seed {args.seed}: {n}x{n} px = {(n - 1) * PX_FINE / 1000:.1f} km; coarse grid {nc}x{nc} @ {dxc:.0f} m")
 
-    # 1. layout
-    land_field, thr, ocean_c, U, K, h0, zones, wy, wx = make_layout(nc, rng, args.water, dxc, P)
-    log(f"layout: sea {ocean_c.mean() * 100:.0f}%")
+    # 1. paleo-landscape layout
+    ocean_p, U, K, h0, zones = make_layout(nc, rng, dxc, P)
+    log(f"layout: paleo sea {ocean_p.mean() * 100:.0f}%")
 
-    # 2. evolution, then again with the major rivers pinned to graded profiles
+    # 2. landscape evolution graded to the paleo coast
     s_c = math.tan(math.radians(P["s_c_deg"]))
     n2 = min(P["steps_pinned"], P["steps"] - 1)
-    hc, A, rcv, order = evolve(h0, ocean_c, U, K, zones["kd"], P["G"], s_c, dxc,
-                               P["steps"] - n2, P["dt"], P["a_c"])
-    rivers = select_rivers(hc, ocean_c, A, rcv, dxc, P)
-    pinned, zpin = river_corridors(hc.shape, ocean_c, rivers, dxc, P)
+    hc, _, _, _ = evolve(h0, ocean_p, U, K, zones["kd"], P["G"], s_c, dxc,
+                                 P["steps"] - n2, P["dt"], P["a_c"])
+    if args.debug:
+        Image.fromarray(colorize(np.where(ocean_p, -20.0, hc), dxc)).save(f"{args.out}_dbg0_paleo.png")
+
+    # 3. sea-level rise: the lower valleys drown into bays and estuaries
+    hc, ocean_c, rise = transgress(hc, ocean_p, args.water, P)
+    log(f"sea-level rise {rise:.1f} m: sea {ocean_c.mean() * 100:.0f}%")
+
+    # 4. major rivers on the new coast. The largest build deltas into their
+    # drowned valleys; then the drainage is re-routed across the new plains
+    # and the rivers picked again, so every mouth sits on the new shore.
+    def route_and_select():
+        hf, order, _ = priority_flood(hc.ravel(), ocean_c.ravel(), nc, nc, 1e-4)
+        rcv, dr, A = flow_routing(hf, ocean_c.ravel(), order, nc, nc, dxc)
+        return select_rivers(hc, ocean_c, A, rcv, dxc, P)
+
+    rivers = route_and_select()
+    delta_c = np.zeros_like(ocean_c)
+    for r in rivers[:P["n_deltas"]]:
+        hc, ocean_c, dmask = build_delta(hc, ocean_c, r, rng, dxc, P)
+        delta_c |= dmask
+        log(f"  delta: {dmask.sum() * dxc ** 2 / 1e6:.1f} km^2")
+    if delta_c.any():
+        rivers = [finish_river(r, P) if delta_c[r["ys"][0], r["xs"][0]] else r for r in route_and_select()]
+
+    # free meanders need room: across the soft delta alluvium the room is
+    # the distance to the delta's edge; elsewhere the floodplain corridor
+    if delta_c.any():
+        room = ndimage.distance_transform_edt(delta_c) * dxc
+        for r in rivers:
+            w = np.clip(P["fp_w"] * np.sqrt(r["A"] / 1e6), P["fp_w_min"], P["fp_w_max"])
+            r["w_fp"] = np.maximum(w, np.minimum(room[r["ys"], r["xs"]], P["delta_room_max"]))
     for r in rivers:
         log(f"  river: mouth A {r['A'][0] / 1e6:.0f} km^2, main stem {r['s'][-1] / 1000:.1f} km, "
             f"wet reach {r['L_w'] / 1000:.1f} km")
-    hc[pinned] = zpin[pinned]
-    hc, A, rcv, order = evolve(hc, ocean_c, U, K, zones["kd"], P["G"], s_c, dxc, n2, P["dt"], P["a_c"],
-                               pinned=pinned, label="graded rivers")
-    if args.debug:
-        Image.fromarray(colorize(np.where(ocean_c, -20.0, hc), dxc)).save(f"{args.out}_dbg1_evolved.png")
 
-    # 2b. alluvial valley floors
+    # 5. more evolution with the new base level, the rivers pinned to graded
+    # profiles and the deltas held; the sea floor is held at 0 meanwhile
+    pinned, zpin = river_corridors(hc.shape, ocean_c, rivers, dxc, P)
+    hc[pinned] = zpin[pinned]
+    bathy = hc[ocean_c].copy()
+    hc[ocean_c] = 0.0
+    U2 = np.where(delta_c, 0.0, U)
+    hc, A, rcv, order = evolve(hc, ocean_c, U2, K, zones["kd"], P["G"], s_c, dxc, n2, P["dt"], P["a_c"],
+                               pinned=pinned | delta_c, label="after the rise")
+    hc[ocean_c] = np.minimum(bathy, -0.5)
+    if args.debug:
+        Image.fromarray(colorize(hc, dxc)).save(f"{args.out}_dbg1_evolved.png")
+
+    # 6. alluvial valley floors, at most fill_relief of the local valley depth
     hf, order, _ = priority_flood(hc.ravel(), ocean_c.ravel(), nc, nc, 1e-4)
     rcv, dr, Af = flow_routing(hf, ocean_c.ravel(), order, nc, nc, dxc)
-    dmul = np.where(pinned, 0.0, 1.0).ravel()
-    hv, filled = valley_fill(hf, ocean_c.ravel(), order, rcv, Af, dmul, P["fill_a_min"], P["fill_d"],
+    relief = ndimage.maximum_filter(hc, size=2 * int(300 / dxc) + 1) - hc
+    dcap = np.where(pinned | delta_c, 0.0, P["fill_relief"] * relief).ravel()
+    hv, filled = valley_fill(hf, ocean_c.ravel(), order, rcv, Af, dcap, P["fill_a_min"], P["fill_d"],
                              P["fill_exp"], P["fill_max"], P["fill_blend"])
     hc = hv.reshape(nc, nc)
-    flat_c = np.maximum(filled.reshape(nc, nc), pinned.astype(np.float64))
+    filled = filled.reshape(nc, nc)
+    # soften the seams where fills of neighbouring valleys meet
+    coef = np.where(filled > 0, 0.2, 0.0)
+    diffuse(hc, ocean_c | pinned | delta_c, coef, 8)
+    flat_c = np.maximum(filled, (pinned | delta_c).astype(np.float64))
     log(f"valley floors: {(filled > 0.99).mean() * 100:.0f}% of the map filled")
     if args.debug:
-        Image.fromarray(colorize(np.where(ocean_c, -20.0, hc), dxc)).save(f"{args.out}_dbg1b_valleys.png")
+        Image.fromarray(colorize(hc, dxc)).save(f"{args.out}_dbg1b_valleys.png")
 
-    # 3. upsample + detail
+    # round off the 16 m cell outline where flat floors meet hillsides, so
+    # it does not show as a staircase after upsampling
+    flat_m = flat_c > 0.5
+    seam = (ndimage.binary_dilation(flat_m, iterations=2) & ~ndimage.binary_erosion(flat_m, iterations=2)
+            & ~ocean_c)
+    hc = np.where(seam, ndimage.gaussian_filter(hc, 1.2), hc)
+
+    # keep narrow rias open at 4 m: no corner-only links in the sea, and sea
+    # cells at least ria_min_depth deep, so interpolation cannot close them
+    ocean_c = open_diagonals(ocean_c)
+    hc = np.where(ocean_c, np.minimum(hc, -P["ria_min_depth"]), hc)
+
+    # 7. upsample + detail; the coastline is the 0 m contour of the terrain
     gi = np.linspace(0, nc - 1, n)
     yy, xx = np.meshgrid(gi, gi, indexing='ij')
     h = ndimage.map_coordinates(hc, [yy, xx], order=3, mode='nearest', prefilter=True)
     fpw = np.clip(ndimage.map_coordinates(flat_c, [yy, xx], order=1, mode='nearest'), 0.0, 1.0)
-    # signed distance to the coarse coastline (m, + = sea), upsampled smoothly
-    sd_c = (ndimage.distance_transform_edt(ocean_c) - ndimage.distance_transform_edt(~ocean_c)) * dxc
-    sd = ndimage.map_coordinates(sd_c, [yy, xx], order=3, mode='nearest')
+    Kf = ndimage.map_coordinates(K, [yy, xx], order=1, mode='nearest') * (P["k_fine"] / P["k"])
     del yy, xx
-    coast_detail = spectral_noise(n, rng, beta=2.0, lmax=900 / PX_FINE, lmin=1.5)
-    ocean = (sd + 22.0 * coast_detail) > 0.0
-    del sd, coast_detail
-    # tidy: drop specks
-    ocean = ndimage.binary_opening(ocean, iterations=1)
-    lab, nl = ndimage.label(~ocean, structure=np.ones((3, 3)))
-    sizes = ndimage.sum(np.ones_like(lab), lab, index=np.arange(1, nl + 1))
-    ocean |= np.isin(lab, np.where(sizes < 0.05e6 / PX_FINE ** 2)[0] + 1)
-    del lab
-    lab, nl = ndimage.label(ocean, structure=np.ones((3, 3)))
-    sizes = ndimage.sum(np.ones_like(lab), lab, index=np.arange(1, nl + 1))
-    keep = np.zeros(nl + 1, bool)
-    keep[1:] = sizes >= min(sizes.max(), max(sizes.max() * 0.02, 1.0e6 / PX_FINE ** 2))
-    ocean = keep[lab]
-    del lab
-
     gy, gx = np.gradient(h, PX_FINE)
     slope = np.hypot(gx, gy)
     del gy, gx
@@ -95,31 +132,50 @@ def generate(args, P):
     amp = (0.25 + 9.0 * np.clip(slope_s, 0, 0.9)) * (1.0 - 0.8 * fpw)
     h += amp * (0.6 * det + 0.8 * (rid - 0.5) * np.clip(slope_s * 2.5, 0, 1))
     del det, rid, slope, amp
-    log("upsampled + detail")
+    h, ocean = sea_from_contour(h, px=PX_FINE)
+    log(f"upsampled + detail; sea {ocean.mean() * 100:.0f}%")
     if args.debug:
         dbg_crop(h, ocean, f"{args.out}_dbg2_detail")
 
-    # 4. erosion at 4 m/px; valley floors are kept as they are
-    H = 100.0
-    hn = h / H
-    by, bx, bw = brush(3.0)
-    nd = int(args.drops * n * n)
-    hydraulic(hn, ocean, nd, args.seed, 80, 0.05, 6.0, 0.002, 0.3, 0.25, 0.012, 4.0, by, bx, bw)
-    keep_w = smoothstep(0.3, 0.9, fpw)
-    h = h * keep_w + hn * H * (1.0 - keep_w)
-    del hn, keep_w
-    log(f"hydraulic erosion: {nd:,} droplets")
-    thermal(h, ocean, math.tan(math.radians(36)) * PX_FINE, 0.5, 10)
-    log("thermal erosion")
+    # 8. fine fluvial incision at 4 m: a short stream-power + diffusion run
+    # cuts gullies and small valleys that follow the real drainage. Valley
+    # floors, the delta and river corridors get no erodibility: gullies end
+    # in small fans at their edge instead of cutting into them.
+    Kf *= 1.0 - smoothstep(0.2, 0.8, fpw)
+    if args.debug:
+        c0 = n // 2 - 512
+        cs = np.s_[c0:c0 + 1024, c0:c0 + 1024]
+        np.savez_compressed(f"{args.out}_dbg_prefine.npz", h=h[cs].astype(np.float32), ocean=ocean[cs],
+                            fpw=fpw[cs].astype(np.float32), Kf=Kf[cs].astype(np.float32),
+                            slope_s=slope_s[cs].astype(np.float32))
+    # gullies may cut at most a slope-dependent depth below the coarse
+    # surface, so the macro landform (peaks, main valleys) stays as evolved
+    floor = h - np.clip(P["gully_d0"] + P["gully_d_slope"] * slope_s, 0.0, P["gully_d_max"])
+    floor[ocean] = -1e9
+    h, _, _, _ = evolve(h, ocean, np.zeros_like(h), Kf, P["kd_fine"], P["G"],
+                        math.tan(math.radians(P["s_c_fine_deg"])), PX_FINE, P["steps_fine"], P["dt_fine"],
+                        0.0, floor=floor, label="fine incision")
+    del Kf, floor, slope_s
+    if args.drops > 0:
+        H = 100.0
+        hn = h / H
+        by, bx, bw = brush(3.0)
+        nd = int(args.drops * n * n)
+        hydraulic(hn, ocean, nd, args.seed, 80, 0.05, 6.0, 0.0003, 0.3, 0.25, 0.012, 4.0, by, bx, bw)
+        keep_w = smoothstep(0.3, 0.9, fpw)
+        h = h * keep_w + hn * H * (1.0 - keep_w)
+        del hn, keep_w
+        log(f"hydraulic erosion: {nd:,} droplets")
+    thermal(h, ocean, math.tan(math.radians(38)) * PX_FINE, 0.5, 4)
     if args.debug:
         dbg_crop(h, ocean, f"{args.out}_dbg3_eroded")
 
     # 5. water
     d_sea = ndimage.distance_transform_edt(ocean) * PX_FINE
-    h_sea = -(1.5 + 70.0 * (1.0 - np.exp(-d_sea / 1800.0)))
+    h_sea = -(1.5 + 28.0 * (1.0 - np.exp(-d_sea / 1500.0)))
     h = np.where(ocean, np.minimum(h, h_sea), h)
     d_land = ndimage.distance_transform_edt(~ocean) * PX_FINE
-    floor = np.minimum(0.4 + 0.004 * d_land, 3.0)
+    floor = np.minimum(0.3 + 0.002 * d_land, 0.8)
     h = np.where(ocean, h, np.maximum(h, floor))
     del d_sea, d_land, floor, h_sea
     h, n_wet = carve_rivers(h, ocean, rivers, rng, P)

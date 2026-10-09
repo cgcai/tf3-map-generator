@@ -1,0 +1,161 @@
+"""Coast-forming stages: the post-glacial sea-level rise that drowns the
+lower valleys into rias and estuaries, and the delta that sediment builds
+where the main river enters its drowned valley.
+
+South China analogue: the Pearl and Han River deltas filled drowned bays in
+the last ~7000 years. Hills that were islands in those bays now stand out of
+a flat deltaic plain, and the unfilled valleys along the coast stay as rias
+with steep island-studded shores (Hong Kong, Xiamen).
+"""
+
+import numpy as np
+from numba import njit
+from scipy import ndimage
+
+from .kernels import DD, DX, DY, _pop, _push, priority_flood
+from .noise import spectral_noise
+
+
+def finish_river(r, P, z_mouth=None):
+    """(Re)compute a river's wet reach, pinned reach and graded floodplain
+    profile from its path, e.g. after a delta has extended it. The
+    floodplain rises fp_grad m/m from the mouth over the wet reach (where
+    the bed is cut below the 0 m water plane), then three times steeper
+    over a short pinned reach upstream of it."""
+    s = r["s"]
+    z0 = P["delta_z_front"] if z_mouth is None else z_mouth
+    L_w = min(P["river_wet_frac"] * s[-1], P["river_wet_max"])
+    L_pin = min(L_w + P["river_pin_extra"], s[-1])
+    z_fp = z0 + P["fp_grad"] * np.minimum(s, L_w) + 3 * P["fp_grad"] * np.maximum(s - L_w, 0)
+    return dict(r, L_w=L_w, L_pin=L_pin, z_fp=z_fp)
+
+
+def open_diagonals(ocean):
+    """Flood one land cell wherever two sea cells touch only at a corner,
+    so every arm of the sea is 4-connected. Interpolation closes corner-only
+    links, which would cut narrow rias off at game resolution."""
+    ocean = ocean.copy()
+    for _ in range(50):
+        a = ocean[:-1, :-1]
+        b = ocean[:-1, 1:]
+        c = ocean[1:, :-1]
+        d = ocean[1:, 1:]
+        d1 = a & d & ~b & ~c          # sea on the main diagonal only
+        d2 = b & c & ~a & ~d          # sea on the anti-diagonal only
+        if not (d1.any() or d2.any()):
+            break
+        ocean[:-1, 1:] |= d1          # flood the upper-right cell of the block
+        ocean[:-1, :-1] |= d2         # flood the upper-left cell of the block
+    return ocean
+
+
+def sea_from_contour(h, min_island=0.01e6, px=4.0):
+    """The sea at game resolution: everything below 0 m connected to the
+    largest water body. Land specks smaller than min_island (m^2) are sunk.
+    Returns the (possibly modified) heights and the sea mask."""
+    water = h < 0
+    lab, n = ndimage.label(water, structure=np.ones((3, 3)))
+    if n == 0:
+        return h, water
+    sizes = ndimage.sum(np.ones_like(lab), lab, index=np.arange(1, n + 1))
+    ocean = lab == (int(np.argmax(sizes)) + 1)
+    lab, n = ndimage.label(~ocean, structure=np.ones((3, 3)))
+    sizes = ndimage.sum(np.ones_like(lab), lab, index=np.arange(1, n + 1))
+    specks = np.isin(lab, np.where(sizes < min_island / px ** 2)[0] + 1)
+    if specks.any():
+        h = np.where(specks, np.minimum(h, -0.5), h)
+        ocean |= specks
+    return h, ocean
+
+
+def transgress(h, ocean_p, sea_frac, P):
+    """Raise sea level until `sea_frac` of the map is under water. Uses the
+    depression-filled surface, so every flooded cell is connected to the open
+    sea (each cell drains monotonically to it). Returns new heights (sea
+    level 0), the new sea mask and the rise in metres."""
+    nc = h.shape[0]
+    hf, _, _ = priority_flood(h.ravel(), ocean_p.ravel(), nc, nc, 1e-4)
+    hf = hf.reshape(h.shape)
+    rise = float(np.clip(np.quantile(hf, sea_frac), P["slr_min"], P["slr_max"]))
+    ocean = hf < rise
+    out = np.where(ocean, h, hf) - rise
+    return out, ocean, rise
+
+
+@njit(cache=True)
+def sea_geodesic(ocean, depth, seeds, dx, depth_scale):
+    """Distance (m) from the seed cells through sea cells only, with shallow
+    water cheaper to cross: cost per metre = 1 + depth / depth_scale."""
+    ny, nx = ocean.shape
+    N = ny * nx
+    dist = np.full(N, np.inf)
+    hk = np.empty(8 * N + 8)
+    hi = np.empty(8 * N + 8, np.int64)
+    size = 0
+    for c in seeds:
+        dist[c] = 0.0
+        size = _push(hk, hi, size, 0.0, c)
+    while size > 0:
+        key, c, size = _pop(hk, hi, size)
+        if key > dist[c]:
+            continue
+        y = c // nx
+        x = c - y * nx
+        for k in range(8):
+            yy = y + DY[k]
+            xx = x + DX[k]
+            if yy < 0 or yy >= ny or xx < 0 or xx >= nx:
+                continue
+            if not ocean[yy, xx]:
+                continue
+            n = yy * nx + xx
+            nd = key + DD[k] * dx * (1.0 + depth[yy, xx] / depth_scale)
+            if nd < dist[n]:
+                dist[n] = nd
+                size = _push(hk, hi, size, nd, n)
+    return dist.reshape(ny, nx)
+
+
+def build_delta(h, ocean, river, rng, dxc, P):
+    """Fill the drowned valley and bay in front of a river mouth with a flat
+    deltaic plain. The plain is the set of sea cells within delta_len
+    (noise-perturbed, so the front is lobate) of the mouth, measured through
+    the water, and shallower than delta_depth. Its surface falls from
+    fp_mouth at the old mouth to delta_z_front at the front. Returns the new
+    heights, sea mask and the delta mask; re-route the drainage afterwards,
+    since rivers now cross the plain to its front."""
+    nc = h.shape[0]
+    head = int(river["ys"][0]) * nc + int(river["xs"][0])
+    depth = np.where(ocean, -h, 0.0)
+    # seed the distance field from the sea cells next to the river mouth
+    hy, hx = divmod(head, nc)
+    seeds = [(hy + dy) * nc + (hx + dx) for dy in (-1, 0, 1) for dx in (-1, 0, 1)
+             if 0 <= hy + dy < nc and 0 <= hx + dx < nc and ocean[hy + dy, hx + dx]]
+    if not seeds:
+        return h, ocean, np.zeros_like(ocean)
+    g = sea_geodesic(ocean, depth, np.array(seeds, np.int64), dxc, 10.0)
+    L = P["delta_len"] * (1.0 + 0.3 * spectral_noise(nc, rng, beta=2.5, lmax=3000 / dxc, lmin=300 / dxc))
+    delta = ocean & (g < L) & (depth < P["delta_depth"])
+    # keep the part connected to the mouth (a narrow ria counts); close
+    # small gaps but don't open, which would cut narrow inlets
+    delta = ndimage.binary_closing(delta, iterations=2) & ocean
+    lab, n = ndimage.label(delta, structure=np.ones((3, 3)))
+    near = [lab[s // nc, s % nc] for s in seeds if lab[s // nc, s % nc] > 0]
+    if not near:
+        return h, ocean, np.zeros_like(ocean)
+    delta = np.isin(lab, near)
+    t = np.clip(g / np.maximum(L, 1.0), 0.0, 1.0)
+    z = P["fp_mouth"] + (P["delta_z_front"] - P["fp_mouth"]) * t
+    h = np.where(delta, z, h)
+    ocean = ocean & ~delta
+    # bays the delta has closed off from the open sea silt up as well (water
+    # must stay one connected sea for ships)
+    lab, n = ndimage.label(ocean, structure=np.ones((3, 3)))
+    if n > 1:
+        sizes = ndimage.sum(np.ones_like(lab), lab, index=np.arange(1, n + 1))
+        cut = ocean & (lab != int(np.argmax(sizes)) + 1)
+        h = np.where(cut, P["delta_z_front"], h)
+        ocean &= ~cut
+        delta |= cut
+
+    return h, ocean, delta

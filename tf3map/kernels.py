@@ -357,10 +357,10 @@ def main_donor(rcv, A):
     return best
 
 @njit(cache=True)
-def valley_fill(h, ocean, order, rcv, A, dmul, a_min, d_coef, d_exp, d_max, blend):
+def valley_fill(h, ocean, order, rcv, A, dcap, a_min, d_coef, d_exp, d_max, blend):
     """Alluvial valley floors. Every channel (A >= a_min) is backfilled by a
     depth d = d_coef (A / 1 km^2)^d_exp (<= d_max), held non-increasing
-    downstream. Every cell that drains into that channel and lies below the
+    downstream, and capped per cell by dcap. Every cell that drains into that channel and lies below the
     fill level is raised to it, so the floor is flat across and its width
     follows the valley shape (wide in open valleys, narrow in gorges, and
     the fill backs up into tributaries). Above the level, a concave
@@ -371,7 +371,7 @@ def valley_fill(h, ocean, order, rcv, A, dmul, a_min, d_coef, d_exp, d_max, blen
         c = order[j]
         if ocean[c] or A[c] < a_min:
             continue
-        d = min(d_coef * (A[c] / 1e6) ** d_exp, d_max) * dmul[c]
+        d = min(d_coef * (A[c] / 1e6) ** d_exp, d_max, dcap[c])
         L = h[c] + d
         r = rcv[c]
         if r != c and lvl[r] > L:

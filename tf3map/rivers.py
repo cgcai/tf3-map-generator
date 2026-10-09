@@ -3,11 +3,15 @@ below the 0 m water plane."""
 import math
 
 import numpy as np
-from scipy import ndimage
+from scipy import ndimage, special
+from scipy.spatial import cKDTree
 
-from .common import PX_FINE, UPSAMPLE
+from .common import PX_FINE, UPSAMPLE, log
 from .kernels import main_donor
 from .noise import smoothstep
+
+SEA_RUN = 300.0     # the centreline starts this far (m) out to sea from the coarse mouth ...
+HEAD_RUN = 400.0    # ... and ends this far past the head of the wet reach
 
 
 def select_rivers(h, ocean, A, rcv, dxc, P):
@@ -65,87 +69,298 @@ def river_corridors(shape, ocean, rivers, dxc, P):
     pinned = (d * dxc <= wmap[iy, ix]) & ~ocean
     return pinned, zmap[iy, ix]
 
+def _cross_section(s, width, L_w, P):
+    """Channel cross-section along a centreline: bed and bank levels (m),
+    half-width of the flat core and run of the bank slope (m). The bed is
+    deepest at the mouth (river_depth), shallows linearly to
+    river_depth_head at the head of the wet reach, ends there over a short
+    taper and then fades into the floodplain. The bank is a smoothstep from
+    the core edge to the floodplain, never steeper than river_bank_slope,
+    placed so that the waterline sits at half the water width."""
+    d0 = P.get("river_depth", 5.0)
+    d1 = P.get("river_depth_head", 1.5)
+    tp = P.get("river_head_taper", 300.0)
+    depth = d1 + (d0 - d1) * (1.0 - np.clip(s / L_w, 0.0, 1.0))
+    bank = P["fp_mouth"] + P["fp_grad"] * np.clip(s, 0.0, None)
+    wet = smoothstep(L_w + 0.25 * tp, L_w - 0.75 * tp, s)
+    bed = 0.6 - (depth + 0.6) * wet
+    bed = bed + (bank - 0.3 - bed) * smoothstep(L_w + 0.25 * tp, max(L_w + HEAD_RUN, L_w + 0.25 * tp + 50.0), s)
+    rise = bank - bed
+    run = np.maximum(P["river_bank_w"] + 0.25 * width, 1.5 * rise / P.get("river_bank_slope", 1.0 / 3.0))
+    q = np.clip(-bed / rise, 0.0, 1.0)                     # waterline, as a fraction of the rise
+    u0 = 0.5 - np.sin(np.arcsin(1.0 - 2.0 * q) / 3.0)      # ... and of the run (inverse smoothstep)
+    core = np.maximum(0.5 * width - u0 * run, 0.0)
+    return bed, bank, core, run
+
+def _smooth_min(a, win):
+    """A smooth lower envelope of `a` over windows of `win` samples."""
+    return ndimage.gaussian_filter1d(ndimage.minimum_filter1d(a, win, mode='nearest'), win / 4.0, mode='nearest')
+
+def _sine_generated(ua, lam, rng, P):
+    """Sine-generated meander train (Langbein & Leopold 1966) with a mild
+    Kinoshita skew: the channel's direction relative to the valley axis is
+    theta = om sin(phi) + om^3 (js cos 3phi - jf sin 3phi), the phase phi
+    advancing 2 pi per arc wavelength (valley wavelength lam(u) times the
+    sinuosity 1/J0(om)). Wavelength (8-16 channel widths) and om vary
+    randomly from bend to bend, and om fades to ~0 over occasional runs of
+    bends (nearly straight reaches). Returns down-valley distance u and
+    lateral offset w (m) of points 1/64 bend apart, with the lateral drift
+    of unequal bends removed, and the positions and amplitudes (m) of the
+    bend apexes."""
+    om0 = P.get("meander_omega", 0.85)
+    om_max = P.get("meander_omega_max", 1.15)
+    M = 64
+    V = ua[-1]
+    nb = int(V / (0.25 * lam.min())) + 8
+
+    def corr(sd_bends):   # unit-variance noise per bend, correlated over sd_bends
+        z = ndimage.gaussian_filter1d(rng.standard_normal(nb), sd_bends)
+        return z / (z.std() + 1e-12)
+
+    bc = np.arange(nb) + 0.5
+    c = np.arange(nb * M + 1) / M
+    # per bend: amplitude (om), wavelength, skew; om fades over runs of bends
+    straight = 0.05 + 0.95 * smoothstep(-1.3, -0.3, corr(2.5))
+    z = 0.9 * rng.standard_normal(nb) + 0.45 * corr(2.0)
+    om = np.clip(om0 * np.interp(c, bc, np.exp(P.get("meander_omega_sd", 0.3) * z) * straight), 0.0, om_max)
+    lm = np.interp(c, bc, rng.uniform(8.0, 16.0, nb) / 12.0)
+    js = np.interp(c, bc, rng.uniform(-1.0, 1.0, nb) / 16.0)
+    jf = rng.uniform(0.0, 1.0) / 64.0
+    phi = rng.uniform(0.0, 2 * np.pi) + np.pi * c
+    th = om * np.sin(phi) + om ** 3 * (js * np.cos(3 * phi) - jf * np.sin(3 * phi))
+    cs, sn = np.cos(th), np.sin(th)
+    arc = lm / (2 * M * special.j0(om))        # arc length per step, in valley wavelengths
+    u = np.zeros(c.size)
+    for _ in range(4):                         # lam depends on u: fixed-point iteration
+        ds = arc * np.interp(u, ua, lam)
+        u = np.concatenate([[0.0], np.cumsum(0.5 * (cs[1:] + cs[:-1]) * ds[:-1])])
+    w = np.concatenate([[0.0], np.cumsum(0.5 * (sn[1:] + sn[:-1]) * ds[:-1])])
+    # apexes are where the channel runs parallel to the valley; centre the
+    # train on the midpoints between successive apexes
+    ap = np.nonzero(np.sign(th[1:]) != np.sign(th[:-1]))[0]
+    if ap.size < 2:
+        return u, w * 0.0, np.array([0.0, u[-1]]), np.ones(2)
+    ug = np.arange(0.0, u[-1], PX_FINE)
+    mid = np.interp(ug, 0.5 * (u[ap[1:]] + u[ap[:-1]]), 0.5 * (w[ap[1:]] + w[ap[:-1]]))
+    w = w - np.interp(u, ug, ndimage.gaussian_filter1d(mid, 0.3 * np.median(lam) / PX_FINE, mode='nearest'))
+    end = min(np.searchsorted(u, V) + 1, u.size)
+    return u[:end], w[:end], u[ap], np.abs(w[ap])
+
 def river_centerline(r, rng, P):
-    """Fine-grid centreline of a river's wet reach: the coarse D8 path,
-    resampled, smoothed and given meanders that stay inside the
-    floodplain corridor. Returns y, x (fine px), s (m), water width (m),
-    corridor half-width (m)."""
-    k = r["s"] <= r["L_w"] + 400.0
-    ys = r["ys"][k] * UPSAMPLE
-    xs = r["xs"][k] * UPSAMPLE
+    """Fine-grid centreline of a river's wet reach. The coarse D8 path is
+    resampled and smoothed into a valley axis; the channel wanders around it
+    with a lateral offset (along the axis normal, as a function of the
+    down-valley distance) made of
+    - mild irregular wandering: smooth noise over several channel widths,
+    - a sine-generated meander train (wavelength ~meander_lambda channel
+      widths) only where the corridor is wide compared with the channel
+      (free meandering on broad floodplains, none in confined valleys).
+    Offsets stay inside the room left in the corridor and well inside tight
+    valley bends; they fade out in the estuary and towards the head.
+    Returns y, x (fine px, from out at sea to past the head, 1 px apart),
+    s (m from the mouth along the valley), water width (m), corridor
+    half-width (m)."""
+    L_w = r["L_w"]
+    L_e = P["estuary_len"]
+    s_end = L_w + HEAD_RUN
+    lam_k = P.get("meander_lambda", 12.0)
+
+    def base_width(A):
+        return np.maximum(P["river_w_min"], P["river_w_coef"] * np.sqrt(A / 1e6))
+    k = r["s"] <= s_end
+    # axis smoothing grows with the meander wavelength so that the axis
+    # curves gently compared with the meander amplitude
+    sig = max(P["river_smooth"], P.get("meander_axis_smooth", 0.25) * lam_k * float(np.median(base_width(r["A"][k]))))
+    pad = 3.0 * sig
+    k = r["s"] <= s_end + pad
+    ys = r["ys"][k] * float(UPSAMPLE)
+    xs = r["xs"][k] * float(UPSAMPLE)
     s0 = r["s"][k]
     A = r["A"][k]
-    # extend 300 m out to sea along the initial direction
+    # corridor half-width: per path cell if the river carries one, else from A
+    wf = np.asarray(r["w_fp"], float)[k] if "w_fp" in r else \
+        np.clip(P["fp_w"] * np.sqrt(A / 1e6), P["fp_w_min"], P["fp_w_max"])
+    # run straight out to sea along the initial direction
     if len(ys) > 3:
         dy, dx = ys[0] - ys[3], xs[0] - xs[3]
         ln = math.hypot(dy, dx) + 1e-9
-        ext = np.arange(300.0 / PX_FINE, 0, -2.0)
+        ext = np.arange((SEA_RUN + pad) / PX_FINE, 0, -2.0)
         ys = np.concatenate([ys[0] + dy / ln * ext, ys])
         xs = np.concatenate([xs[0] + dx / ln * ext, xs])
         s0 = np.concatenate([-ext * PX_FINE, s0])
         A = np.concatenate([np.full(ext.size, A[0]), A])
-    # uniform resampling at 1 px, then smoothing
+        wf = np.concatenate([np.full(ext.size, wf[0]), wf])
+    # valley axis: uniform resampling at 1 px, then smoothing
     st = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(ys), np.diff(xs)))])
     t = np.arange(0.0, st[-1], 1.0)
-    y = ndimage.gaussian_filter1d(np.interp(t, st, ys), P["river_smooth"] / PX_FINE, mode='nearest')
-    x = ndimage.gaussian_filter1d(np.interp(t, st, xs), P["river_smooth"] / PX_FINE, mode='nearest')
+    py, px = np.interp(t, st, ys), np.interp(t, st, xs)
+    ay = ndimage.gaussian_filter1d(py, sig / PX_FINE, mode='nearest')
+    ax = ndimage.gaussian_filter1d(px, sig / PX_FINE, mode='nearest')
     s = np.interp(t, st, s0)
     A = np.interp(t, st, A)
-    width = np.maximum(P["river_w_min"], P["river_w_coef"] * np.sqrt(A / 1e6)) \
-        + P["estuary_w"] * np.exp(-np.maximum(s, 0) / P["estuary_len"])
-    w_fp = np.clip(P["fp_w"] * np.sqrt(A / 1e6), P["fp_w_min"], P["fp_w_max"])
-    # meanders: wavelength ~11 channel widths, amplitude limited by the
-    # room left in the floodplain, faded out in the estuary
-    lam = 11.0 * width
-    phase = 2 * math.pi * np.cumsum(PX_FINE / lam) + rng.uniform(0, 2 * math.pi)
-    phase += 1.2 * ndimage.gaussian_filter1d(rng.standard_normal(t.size), 400.0 / PX_FINE) * 20.0
-    amp = np.clip(w_fp - 0.5 * width - 15.0, 0.0, None) * 0.8 * smoothstep(300.0, 1500.0, s)
-    amp = np.minimum(amp, 0.35 * lam)
-    ty = np.gradient(y)
-    tx = np.gradient(x)
-    tl = np.hypot(ty, tx) + 1e-9
-    off = amp / PX_FINE * np.sin(phase)
-    y = y + off * (tx / tl)
-    x = x - off * (ty / tl)
-    return y, x, s, width, w_fp
+    w_fp = np.interp(t, st, wf)
+    k = (s >= -SEA_RUN) & (s <= s_end)
+    # how far smoothing moved the axis off the corridor's centre line (m)
+    dev = cKDTree(np.column_stack([py, px])).query(np.column_stack([ay[k], ax[k]]))[0] * PX_FINE
+    ay, ax, s, A, w_fp = ay[k], ax[k], s[k], A[k], w_fp[k]
+    ua = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(ay), np.diff(ax)))]) * PX_FINE
+    ty, tx = np.gradient(ay), np.gradient(ax)
+    tl = np.hypot(ty, tx) + 1e-12
+    ny, nx = tx / tl, -ty / tl
+    kap = np.gradient(np.unwrap(np.arctan2(ty, tx)), ua)        # axis curvature (1/m)
+    wb = base_width(A)
+    width = wb + P["estuary_w"] * np.exp(-np.maximum(s, 0) / L_e)
+    lam = lam_k * wb                                           # valley meander wavelength (m)
 
-def carve_rivers(h, ocean, rivers, rng, P):
-    """Cut the wet reaches below the 0 m water plane: a U-shaped channel,
-    depth fading to 0 at the head of the wet reach, banks rising to the
-    floodplain level."""
-    n = h.shape[0]
-    mark = np.zeros(h.shape, bool)
-    attr = []          # per sample: s, width, depth, bank level
-    idx_map = np.full(h.shape, -1, np.int32)
-    for r in rivers:
-        y, x, s, width, _ = river_centerline(r, rng, P)
-        L_w = r["L_w"]
-        frac = np.clip(s / L_w, 0.0, 1.0)
-        depth = P["river_depth"] * np.sqrt(1.0 - frac) + 0.6 * (1.0 - frac)
-        bank = P["fp_mouth"] + P["fp_grad"] * np.clip(s, 0, None)
+    # room for meandering: the bank top must stay inside the corridor, and
+    # offsets stay well inside the radius of tight valley bends
+    _, _, core, run = _cross_section(s, width, L_w, P)
+    edge = np.maximum(0.5 * width + P.get("meander_margin", 15.0), core + run)
+    room = np.clip(np.minimum(w_fp - edge - dev, 0.7 / (np.abs(kap) + 1e-9)), 0.0, None)
+    fade = smoothstep(0.25 * L_e, 1.25 * L_e, s) * smoothstep(L_w + 200.0, L_w - max(600.0, 2.0 * lam[-1]), s)
+    du = ua[-1] / (ua.size - 1)
+    win = max(3, int(np.median(lam) / du))
+    env = np.minimum(_smooth_min(room, win), room) * fade
+    # wandering: smooth noise over distance in channel widths, std a_w (m)
+    xi = np.concatenate([[0.0], np.cumsum(np.diff(ua) / wb[1:])])
+    g = np.arange(0.0, xi[-1] + 1.0, 0.25)
+    nz = ndimage.gaussian_filter1d(rng.standard_normal(g.size), P.get("wander_len", 3.5) / 0.25)
+    a_w = np.minimum(P.get("wander_amp", 1.0) * wb, 0.4 * env)
+    wander = np.interp(xi, g, nz / (nz.std() + 1e-12)) * a_w
+    # free meanders only where the corridor is wide compared with the channel,
+    # and none smaller than about a channel width (no little wiggles)
+    conf = smoothstep(P.get("meander_conf_lo", 3.5), P.get("meander_conf_hi", 7.0), env / wb)
+    env_m = np.maximum(env - 2.5 * a_w, 0.0) * conf
+    env_m *= smoothstep(0.75, 1.5, env_m / wb)
+
+    u, w, u_ap, a_ap = _sine_generated(ua, lam, rng, P)
+    f = np.minimum(1.0, env_m / (np.interp(ua, u_ap, a_ap) + 1e-6))
+    f = _smooth_min(f, max(3, win // 2))
+    w = w * np.interp(u, ua, f) + np.interp(u, ua, wander)
+    w = np.clip(w, -np.interp(u, ua, room), np.interp(u, ua, room))
+
+    # onto the axis, then resampled at 1 px
+    my, mx = np.interp(u, ua, ny), np.interp(u, ua, nx)
+    ml = np.hypot(my, mx) + 1e-12
+    y = np.interp(u, ua, ay) + w / PX_FINE * my / ml
+    x = np.interp(u, ua, ax) + w / PX_FINE * mx / ml
+    st = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(y), np.diff(x)))])
+    k = np.concatenate([[True], np.diff(st) > 1e-9])
+    y, x, u, st = y[k], x[k], u[k], st[k]
+    t = np.arange(0.0, st[-1], 1.0)
+    uu = np.interp(t, st, u)
+    return (np.interp(t, st, y), np.interp(t, st, x), np.interp(uu, ua, s),
+            np.interp(uu, ua, width), np.interp(uu, ua, w_fp))
+
+def _reach_sea(y, x, s, width, L_w, ocean, sea, P, name):
+    """Make a river's wet channel touch the fine-grid sea mask. If it never
+    does, join it to the nearest sea pixel with a smooth cubic Hermite reach
+    leaving the channel where that is shortest (with a preference for the
+    mouth); then cut the channel back to where it first meets the sea so no
+    channel is cut into the sea floor beyond. `sea` caches the nearest-sea
+    transform across rivers."""
+    n = ocean.shape[0]
+
+    def wet_in_sea(y, x, s, width):
         iy = np.clip(np.round(y).astype(int), 0, n - 1)
         ix = np.clip(np.round(x).astype(int), 0, n - 1)
-        base = len(attr)
-        for j in range(len(s)):
-            attr.append((width[j], depth[j], bank[j]))
+        wet = _cross_section(s, width, L_w, P)[0] < 0
+        return iy, ix, wet, ocean[iy, ix] & wet
+    iy, ix, wet, hit = wet_in_sea(y, x, s, width)
+    if not wet.any():
+        return y, x, s, width
+    if not hit.any():
+        if not sea:
+            d, ind = ndimage.distance_transform_edt(~ocean, return_indices=True)
+            sea.extend([d, ind[0], ind[1]])
+        d, oy, ox = sea
+        # leave where the sea is close, ahead rather than behind, near the mouth
+        gy, gx = -np.gradient(ndimage.gaussian_filter1d(y, 4.0)), -np.gradient(ndimage.gaussian_filter1d(x, 4.0))
+        ey, ex = oy[iy, ix] - y, ox[iy, ix] - x
+        cos_a = (gy * ey + gx * ex) / (np.hypot(gy, gx) * np.hypot(ey, ex) + 1e-12)
+        cost = np.where(wet, d[iy, ix] * PX_FINE * (2.0 - cos_a) + 0.25 * np.abs(s), np.inf)
+        j = int(np.argmin(cost))
+        p0 = np.array([y[j], x[j]])
+        p1 = np.array([oy[iy[j], ix[j]], ox[iy[j], ix[j]]], float)
+        e1 = p1 - p0
+        L = float(np.hypot(*e1)) + 1e-9
+        e1 /= L
+        t0 = np.array([gy[j], gx[j]])
+        t0 /= np.hypot(*t0) + 1e-12
+        if t0 @ e1 < 0:                         # no hook back inland
+            t0 -= (t0 @ e1) * e1
+            t0 /= np.hypot(*t0) + 1e-12
+        m0 = L * max(0.5, float(t0 @ e1))       # turn earlier if the sea lies to the side
+        tt = np.linspace(0.0, 1.0, int(4 * L) + 8)[:, None]
+        seg = ((2 * tt ** 3 - 3 * tt ** 2 + 1) * p0 + (tt ** 3 - 2 * tt ** 2 + tt) * m0 * t0
+               + (3 * tt ** 2 - 2 * tt ** 3) * p1 + (tt ** 3 - tt ** 2) * L * e1)
+        sl = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(seg, axis=0).T))])
+        tq = np.append(np.arange(1.0, sl[-1], 1.0), sl[-1])[::-1]
+        y = np.concatenate([np.interp(tq, sl, seg[:, 0]), y[j:]])
+        x = np.concatenate([np.interp(tq, sl, seg[:, 1]), x[j:]])
+        s = np.concatenate([s[j] - tq * PX_FINE, s[j:]])
+        width = np.concatenate([np.full(tq.size, width[j]), width[j:]])
+        log(f"  {name}: wet channel short of the sea, joined to it by a {sl[-1] * PX_FINE:.0f} m reach")
+        iy, ix, wet, hit = wet_in_sea(y, x, s, width)
+    # cut back to the first contact with the sea coming down from the head
+    c = np.nonzero(hit & (s <= min(0.3 * L_w, 1000.0)))[0]
+    if c.size == 0:
+        c = np.nonzero(hit)[0]
+    j = c.max() if c.size else 0
+    return y[j:], x[j:], s[j:], width[j:]
+
+def carve_rivers(h, ocean, rivers, rng, P):
+    """Cut the wet reaches below the 0 m water plane: a channel with a flat
+    core and banks rising to the floodplain level, deepest at the mouth and
+    shallowing upstream. Each channel is made to reach the fine-grid sea
+    mask `ocean`, and every carved below-0 pixel is checked to be connected
+    to it."""
+    n = h.shape[0]
+    mark = np.zeros(h.shape, bool)
+    idx_map = np.full(h.shape, -1, np.int32)
+    attr, rid = [], []          # per centreline sample: bed, bank, core, run; river index
+    sea = []
+    base = 0
+    for i, r in enumerate(rivers):
+        y, x, s, width, _ = river_centerline(r, rng, P)
+        y, x, s, width = _reach_sea(y, x, s, width, r["L_w"], ocean, sea, P, f"river {i}")
+        attr.append(np.column_stack(_cross_section(s, width, r["L_w"], P)))
+        rid.append(np.full(len(s), i))
+        iy = np.clip(np.round(y).astype(int), 0, n - 1)
+        ix = np.clip(np.round(x).astype(int), 0, n - 1)
         idx_map[iy, ix] = base + np.arange(len(s))
         mark[iy, ix] = True
+        base += len(s)
+    del sea
     if not attr:
         return h, 0
-    attr = np.array(attr)
+    attr = np.concatenate(attr)
+    rid = np.concatenate(rid)
     d, (jy, jx) = ndimage.distance_transform_edt(~mark, return_indices=True)
-    d *= PX_FINE
     k = idx_map[jy, jx]
-    w = attr[k, 0]
-    bed = -attr[k, 1]
-    bank = attr[k, 2]
-    core = 0.5 * w - 0.25 * w      # flat bed out to a quarter width from the centre
-    outer = 0.5 * w + P["river_bank_w"]
-    u = np.clip((d - core) / (outer - core), 0.0, 1.0)
-    prof = bed + (bank - bed) * u * u * (3.0 - 2.0 * u)
-    near = d < outer + 1.0
+    del jy, jx, mark, idx_map
+    d *= PX_FINE
+    near = d < (attr[:, 2] + attr[:, 3])[k] + PX_FINE
+    kn = k[near]
+    del k
+    bed, bank, core, run = attr[kn].T
+    prof = bed + (bank - bed) * smoothstep(core, core + run, d[near])
+    del d
+    hn = h[near]
     out = h.copy()
-    out[near] = np.minimum(h[near], prof[near])
+    out[near] = np.minimum(hn, prof)
+
+    # every carved below-0 pixel must be connected (8-way) to the open sea
+    lab, nl = ndimage.label((out < 0) | ocean, structure=np.ones((3, 3)))
+    to_sea = np.bincount(lab[ocean], minlength=nl + 1) > 0
+    to_sea[0] = False
+    carved = (prof < hn) & (prof < 0) & ~ocean[near]
+    cut = carved & ~to_sea[lab[near]]
+    for i in range(len(rivers)):
+        m = rid[kn] == i
+        if (cut & m).any():
+            log(f"  WARNING: river {i}: {(cut & m).sum() * PX_FINE ** 2 / 1e6:.3f} of "
+                f"{(carved & m).sum() * PX_FINE ** 2 / 1e6:.3f} km^2 of carved water not connected to the sea")
     n_wet = int(((out < 0) & ~ocean).sum())
     return out, n_wet
 

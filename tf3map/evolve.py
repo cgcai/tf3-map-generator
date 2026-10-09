@@ -7,11 +7,12 @@ from .common import log
 from .kernels import priority_flood, flow_routing, erode_deposit, diffuse, slope_limit
 
 
-def evolve(h, ocean, U, K, kd, G, s_c, dxc, steps, dt, a_c, pinned=None, label="evolution"):
+def evolve(h, ocean, U, K, kd, G, s_c, dxc, steps, dt, a_c, pinned=None, floor=None, label="evolution"):
     """Landscape evolution on the coarse grid. Per step: priority-flood +
     D8 routing, implicit stream power with deposition, hillslope diffusion,
     then the threshold-slope limit. `pinned` cells (graded river corridors)
-    keep their height like the sea does."""
+    keep their height like the sea does. With `floor`, no cell is cut below
+    it (bounds how deep the 4 m gullies may get)."""
     nc = ocean.shape[0]
     fixed = ocean.copy() if pinned is None else (ocean | pinned)
     fxf = fixed.ravel().copy()
@@ -32,6 +33,8 @@ def evolve(h, ocean, U, K, kd, G, s_c, dxc, steps, dt, a_c, pinned=None, label="
         hn = hf.reshape(nc, nc)
         diffuse(hn, fixed, coef, nsub)
         slope_limit(hn, fixed, sc2, dxc)
+        if floor is not None:
+            np.maximum(hn, floor, out=hn)
         h = hn
         if s % 20 == 0 or s == steps - 1:
             log(f"  {label} step {s + 1}/{steps}: max {h.max():.0f}, mean land {h[~ocean].mean():.1f}")

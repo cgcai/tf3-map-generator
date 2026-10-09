@@ -35,7 +35,8 @@ def main():
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--size", type=int, default=4097, help="heightmap side in px (4k+1); 4097 = 16.4 km")
     ap.add_argument("--water", type=float, default=0.22, help="fraction of the map that is sea")
-    ap.add_argument("--drops", type=float, default=0.12, help="erosion droplets per pixel")
+    ap.add_argument("--drops", type=float, default=0.0,
+                    help="extra particle-erosion droplets per pixel after the fine incision (0 = off)")
     ap.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE",
                     help="override entries of PARAMS (tf3map/params.py), e.g. --set kd=0.02 n_rivers=2")
     ap.add_argument("--out", default="out/tf3_map", help="output path prefix")
