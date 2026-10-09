@@ -131,8 +131,10 @@ def _cross_section(s, width, L_w, P, d0=None):
     is the graded floodplain, which rises upstream; the banks steepen
     upstream from river_bank_slope_lo to _hi, so the river runs between low
     sandy banks on the delta and between high steep ones in its upper
-    course. Above the water the channel goes on as a creek: its bed climbs
-    (concave) to the floodplain over HEAD_RUN, it narrows to
+    course. Above the water the channel goes on as a shallow creek
+    (river_creek_depth below the floodplain, rising to it over HEAD_RUN;
+    carve_rivers lowers the valley floor round the water's head into a
+    gentle bowl so there is no dry trench), it narrows to
     a few metres and its sides ease to river_creek_slope, a small V-shaped
     valley rather than a dry trench."""
     d0 = P.get("river_depth", 5.0) if d0 is None else d0
@@ -145,7 +147,7 @@ def _cross_section(s, width, L_w, P, d0=None):
     # the creek above the water: incision below the floodplain shrinking
     # from the full bank height to 1 m
     u = np.clip((s - L_w) / HEAD_RUN, 0.0, 1.0)
-    inc0 = float(fp_profile(np.array([L_w]), L_w, P)[0]) - 0.6
+    inc0 = min(float(fp_profile(np.array([L_w]), L_w, P)[0]) - 0.6, P.get("river_creek_depth", 2.0))
     creek = bank - inc0 * (1.0 - u) ** 1.5
     bed = np.where(s > L_w, np.maximum(bed, creek), bed)
     lo, hi = P["river_bank_slope_lo"], P["river_bank_slope_hi"]
@@ -519,6 +521,7 @@ def carve_rivers(h, ocean, rivers, rng, P):
     idx_map = np.full(h.shape, -1, np.int32)
     attr, rid = [], []          # per centreline sample (see _carve); river index
     mouths = []                 # per river: mouth pixel (y, x) and water width there (m)
+    heads = []                  # per river: water's head (y, x), upstream direction, floodplain level
     sea = []
     base = 0
     for i, r in enumerate(rivers):
@@ -555,6 +558,14 @@ def carve_rivers(h, ocean, rivers, rng, P):
         attr.append(np.column_stack((bed, bank, hw, S, y, x, c2y, c2x, tight)))
         rid.append(np.full(len(s), i))
         mouths.append((cy, cx, min(float(width[0]), P.get("funnel_w_max", 90.0))))
+        # the water's head: where the bed comes up to the water plane
+        up = np.nonzero((s >= 0.8 * r["L_w"]) & (bed >= -0.05))[0]
+        if up.size:
+            jh = int(up[0])
+            j0, j1 = max(jh - 25, 0), min(jh + 25, len(s) - 1)
+            ty, tx = y[j1] - y[j0], x[j1] - x[j0]
+            tl = math.hypot(ty, tx) + 1e-9
+            heads.append((float(y[jh]), float(x[jh]), ty / tl, tx / tl, float(bank[jh])))
         iy = np.clip(np.round(y).astype(int), 0, n - 1)
         ix = np.clip(np.round(x).astype(int), 0, n - 1)
         idx_map[iy, ix] = base + np.arange(len(s))
@@ -563,10 +574,10 @@ def carve_rivers(h, ocean, rivers, rng, P):
     del sea
     if not attr:
         return h, 0
-    return _carve(h, ocean, mark, idx_map, np.concatenate(attr), np.concatenate(rid), mouths, P)
+    return _carve(h, ocean, mark, idx_map, np.concatenate(attr), np.concatenate(rid), mouths, P, heads)
 
 @xp.stage
-def _carve(h, ocean, mark, idx_map, attr, rid, mouths, P):
+def _carve(h, ocean, mark, idx_map, attr, rid, mouths, P, heads=()):
     """Carve the channel cross-sections around the marked centreline pixels
     (idx_map: their sample index into attr = bed, bank, half width, bank
     slope, centre y, x, curvature y, x, bend tightness; rid: river per
@@ -600,6 +611,31 @@ def _carve(h, ocean, mark, idx_map, attr, rid, mouths, P):
     # river's water and the sea around the mouth (instead of a rounded cap
     # touching narrow ria water at one point); the new water takes the
     # depth of the water around it.
+    # Where the water ends, the entrenched valley floor comes down to it in
+    # a broad, gentle bowl (river_head_grade): the river fades out in a
+    # shallow head pool instead of leaving a dry trench above it.
+    g_h = P.get("river_head_grade", 0.03)
+    for (hy, hx, ty, tx, zb) in heads:
+        if zb <= 1.0:
+            continue
+        R_a = max(300.0, (zb - 0.4) / g_h) / PX_FINE              # upstream reach (px)
+        R_d, R_c = 0.6 * R_a, 0.55 * R_a                           # downstream, across
+        rr = int(R_a) + 4
+        cy, cx = int(round(hy)), int(round(hx))
+        y0, y1, x0, x1 = max(0, cy - rr), min(n, cy + rr + 1), max(0, cx - rr), min(n, cx + rr + 1)
+        if y1 <= y0 or x1 <= x0:
+            continue
+        yy, xx = np.mgrid[y0:y1, x0:x1]
+        a = (yy - hy) * ty + (xx - hx) * tx
+        c = -(yy - hy) * tx + (xx - hx) * ty
+        rho = np.sqrt((a / np.where(a > 0, R_a, R_d)) ** 2 + (c / R_c) ** 2)
+        win = xp.host(out[y0:y1, x0:x1]).copy()
+        # lower the valley floor towards the water, fading to nothing at the
+        # rim and on the hillsides (no outline)
+        w = (1.0 - smoothstep(0.0, 1.0, rho)) * smoothstep(zb + 8.0, zb + 2.0, win)
+        win = np.where(win > 0.4, win - (win - 0.4) * w, win)
+        out[y0:y1, x0:x1] = xp.dev(win)
+
     for (cy, cx, w) in mouths:
         rr = int((1.5 * w + 120.0) / PX_FINE)
         y0, y1, x0, x1 = max(0, cy - rr), min(n, cy + rr + 1), max(0, cx - rr), min(n, cx + rr + 1)

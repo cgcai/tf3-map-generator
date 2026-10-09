@@ -312,8 +312,12 @@ def generate(args, P):
     # no face steeper than max_slope_deg (the game's terrain textures are
     # projected from above and stretch on steep faces): cliff tops and
     # tower shoulders are trimmed, never raised
-    s_cap = math.tan(math.radians(P["max_slope_deg"]))
-    s_max = np.full(h.shape, s_cap, np.float32)
+    # karst towers keep steeper walls (karst_max_slope_deg): the look of
+    # tower karst is worth some stretch
+    s_cap = np.full(h.shape, math.tan(math.radians(P["max_slope_deg"])), np.float32)
+    tow = ndimage.binary_dilation((karst_f > 0.2) | (isl_f > 0.2), iterations=8)
+    s_cap[tow] = math.tan(math.radians(P["karst_max_slope_deg"]))
+    s_max = s_cap
     free = np.zeros(h.shape, np.bool_)
     h = np.ascontiguousarray(h, dtype=np.float64)
     for _ in range(4):
@@ -328,7 +332,7 @@ def generate(args, P):
             break
         bad = ndimage.binary_dilation(bad)
         h[bad] = np.minimum(h[bad], ndimage.uniform_filter(h, 3)[bad])
-    del s_max, free
+    del s_max, s_cap, tow, free
     h = xp.host(fill_isolated_water(h, ocean))
     n_wet = int(((h < 0) & ~ocean).sum())
     log(f"water: rivers {n_wet * PX_FINE ** 2 / 1e6:.2f} km^2 of open water inland")

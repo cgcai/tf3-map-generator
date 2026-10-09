@@ -374,6 +374,16 @@ Previews in `docs/iterations/`.
   multiple-flow routing or stochastic receivers in the evolution (changes
   every seed's look).
 
+- **v11** (in-game test of v10): hills "feel right". Karst read as cones or
+  mounds: walls back 2/3 of the way to v9 (70 deg, height/radius 1.2-2.1)
+  with a 70 deg cap on karst towers only (`karst_max_slope_deg`; 55 deg
+  elsewhere). Headwaters still read as a dry trench (the entrenched
+  floodplain is ~12 m above the water at the head): the creek above the
+  water is now only `river_creek_depth` 2 m deep, and round the water's
+  head the valley floor is lowered in a gentle bowl (`river_head_grade`
+  3 %, blended into the floor, not into hillsides), so the river fades out
+  in a shallow pool.
+
 ## Next steps
 
 1. In game (v9, seed 37): river banks (rock vs sand), navigability of the 1.3-2.4 m

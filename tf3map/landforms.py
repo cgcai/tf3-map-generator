@@ -128,11 +128,11 @@ KARST_DEFAULTS = {
     "karst_h_sigma": 0.42,
     "karst_r_min": 50.0,          # base radius (m) = height / aspect, clipped to [r_min, r_max]
     "karst_r_max": 260.0,
-    "karst_aspect_min": 0.95,     # height / radius of isolated towers (cluster peaks x0.85); kept
-    "karst_aspect_max": 1.4,      # under the max_slope_deg cap, or the towers are cut into cones
+    "karst_aspect_min": 1.2,      # height / radius of isolated towers (cluster peaks x0.85); within
+    "karst_aspect_max": 2.1,      # karst_max_slope_deg, or the towers are cut into cones
     "karst_cluster_h": 0.1,       # cluster peaks are up to this much taller
     # tower shape
-    "karst_wall_deg": 58.0,       # steepest wall (lower part of the towers; textures stretch on steeper)
+    "karst_wall_deg": 70.0,       # steepest wall (lower part of the towers; textures stretch on steeper)
     "karst_dome_p": 2.3,          # isolated towers: H (1 - rho^p)^(1/q), haystack: round top, steep walls
     "karst_dome_q": 2.0,
     "karst_cone_p": 2.0,          # cluster peaks: rounded cones (p >= 2: no cusp at the summit)
