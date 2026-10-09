@@ -69,7 +69,7 @@ def river_corridors(shape, ocean, rivers, dxc, P):
     pinned = (d * dxc <= wmap[iy, ix]) & ~ocean
     return pinned, zmap[iy, ix]
 
-def _cross_section(s, width, L_w, P):
+def _cross_section(s, width, L_w, P, d0=None):
     """Channel cross-section along a centreline: bed and bank levels (m),
     half-width of the flat core and run of the bank slope (m). The bed is
     deepest at the mouth (river_depth), shallows linearly to
@@ -77,8 +77,8 @@ def _cross_section(s, width, L_w, P):
     taper and then fades into the floodplain. The bank is a smoothstep from
     the core edge to the floodplain, never steeper than river_bank_slope,
     placed so that the waterline sits at half the water width."""
-    d0 = P.get("river_depth", 5.0)
-    d1 = P.get("river_depth_head", 1.5)
+    d0 = P.get("river_depth", 5.0) if d0 is None else d0
+    d1 = min(P.get("river_depth_head", 1.5), d0)
     tp = P.get("river_head_taper", 300.0)
     depth = d1 + (d0 - d1) * (1.0 - np.clip(s / L_w, 0.0, 1.0))
     bank = P["fp_mouth"] + P["fp_grad"] * np.clip(s, 0.0, None)
@@ -268,7 +268,7 @@ def _reach_sea(y, x, s, width, L_w, ocean, sea, P, name):
         return iy, ix, wet, ocean[iy, ix] & wet
     iy, ix, wet, hit = wet_in_sea(y, x, s, width)
     if not wet.any():
-        return y, x, s, width
+        return y, x, s, width, s[0]
     if not hit.any():
         if not sea:
             d, ind = ndimage.distance_transform_edt(~ocean, return_indices=True)
@@ -307,7 +307,7 @@ def _reach_sea(y, x, s, width, L_w, ocean, sea, P, name):
     if c.size == 0:
         c = np.nonzero(hit)[0]
     j = c.max() if c.size else 0
-    return y[j:], x[j:], s[j:], width[j:]
+    return y[j:], x[j:], s[j:], width[j:], s[j]
 
 def carve_rivers(h, ocean, rivers, rng, P):
     """Cut the wet reaches below the 0 m water plane: a channel with a flat
@@ -323,8 +323,27 @@ def carve_rivers(h, ocean, rivers, rng, P):
     base = 0
     for i, r in enumerate(rivers):
         y, x, s, width, _ = river_centerline(r, rng, P)
-        y, x, s, width = _reach_sea(y, x, s, width, r["L_w"], ocean, sea, P, f"river {i}")
-        attr.append(np.column_stack(_cross_section(s, width, r["L_w"], P)))
+        y, x, s, width, s_c = _reach_sea(y, x, s, width, r["L_w"], ocean, sea, P, f"river {i}")
+        # A river is no deeper than the bay it drains into (median depth of
+        # the sea within ~1 km of its mouth), shallowing upstream from there.
+        cy = int(np.clip(round(y[0]), 0, n - 1))
+        cx = int(np.clip(round(x[0]), 0, n - 1))
+        rb = int(1000.0 / PX_FINE)
+        bay = h[max(0, cy - rb):cy + rb + 1, max(0, cx - rb):cx + rb + 1]
+        bayoc = ocean[max(0, cy - rb):cy + rb + 1, max(0, cx - rb):cx + rb + 1]
+        bay_depth = float(np.median(-bay[bayoc])) if bayoc.any() else P["river_depth"]
+        bed, bank, core, run = _cross_section(s, width, r["L_w"], P,
+                                              d0=float(np.clip(bay_depth, 1.0, P["river_depth"])))
+        # The channel's last stretch rises to the depth of the water right
+        # at the mouth, so it blends into the shelf (a natural mouth bar) or
+        # stays deep into a harbour, instead of ending in a deep pit.
+        rr = int(60.0 / PX_FINE)
+        win = h[max(0, cy - rr):cy + rr + 1, max(0, cx - rr):cx + rr + 1]
+        winoc = ocean[max(0, cy - rr):cy + rr + 1, max(0, cx - rr):cx + rr + 1]
+        sea_bed = float(np.median(win[winoc])) if winoc.any() else -P["shelf_z0"]
+        t = smoothstep(s_c, s_c + P.get("river_mouth_fade", 400.0), s)
+        bed = np.minimum(bed, 0.0) * t + min(sea_bed, -0.3) * (1.0 - t)
+        attr.append(np.column_stack((bed, bank, core, run)))
         rid.append(np.full(len(s), i))
         iy = np.clip(np.round(y).astype(int), 0, n - 1)
         ix = np.clip(np.round(x).astype(int), 0, n - 1)
