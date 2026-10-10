@@ -473,6 +473,7 @@ REGION_LINE = (190, 140, 255)  # region borders and names in the PNG
 COVER_R = 2500.0               # land within this of a town or industry counts as served
 GAP_GOAL = 3000.0              # fill dead zones until no land is farther than this ...
 MAX_FILL = 8                   # ... with at most this many extra industries
+DEMAND_FILL_ISL = 4            # islands theme, demand mode: at most this many such raw inputs (chain inputs only)
 DX = 16.0                      # analysis grid (m)
 C = int(DX / PX_FINE)          # fine pixels per analysis cell
 R_SEA = 80.0                   # water narrower than 2 * R_SEA is river (or a ria finger)
@@ -2944,6 +2945,7 @@ class Placer:
         self.corr = []                                 # (industry cell, town cell)
         self.unplaced = []
         self.home = {}                                 # tag -> home region id (interaction regions)
+        self.ship_land = None                          # extra land for ship-served (island) sites
         self.set_towns(towns)
 
     def set_towns(self, towns):
@@ -2984,7 +2986,8 @@ class Placer:
         """Hard limits: mainland, shore and edge gaps, towns, other industries."""
         T, spec = self.T, INDUSTRIES[tag]
         if site == "island":
-            score[~T.islands | (T.d_water < 60) | (T.d_edge < EDGE_GAP)] = -np.inf
+            isl = T.islands if self.ship_land is None else T.islands | self.ship_land
+            score[~isl | (T.d_water < 60) | (T.d_edge < EDGE_GAP)] = -np.inf
         elif not spec["water"]:
             score[~T.main | (T.d_water < 60) | (T.d_edge < EDGE_GAP)] = -np.inf
         score[T.d_edge < 400] = -np.inf
@@ -3037,7 +3040,8 @@ class Placer:
     def landing(self):
         """Road length (m) from the shore of the island land (ship-served sites)."""
         if getattr(self, "_landing", None) is None:
-            self._landing = self.R.run(np.where(self.R.shore & self.T.islands, 0.0, np.inf), mode="road")[1]
+            isl = self.T.islands if self.ship_land is None else self.T.islands | self.ship_land
+            self._landing = self.R.run(np.where(self.R.shore & isl, 0.0, np.inf), mode="road")[1]
         return self._landing
 
     def add(self, tag, pts, lv, site=""):
@@ -3560,6 +3564,9 @@ def fill_coverage(T, P, towns):
     budget = MAX_FILL + len(T.archipelagos) + (P.fill_extra if hasattr(P, "fill_extra") else 0)
     if getattr(P, "fill_cap", None) is not None:
         budget = P.fill_cap
+    dead_only = T.theme == "islands" and budget == 0      # islands, demand mode: the empty hill areas still
+    if dead_only:                                         # get a raw input of a chain on the map (step 3)
+        budget = len(added) + DEMAND_FILL_ISL
 
     def region_pass(pred, cap):
         """Add hill resources to regions matching pred(x), worst first."""
@@ -3590,7 +3597,8 @@ def fill_coverage(T, P, towns):
                 r["done"] = True
 
     # (2) every hill, range and mesa region gets its resources
-    region_pass(lambda x: x["n"] < x["need"], 4)
+    if not dead_only:
+        region_pass(lambda x: x["n"] < x["need"], 4)
     # (3) remaining dead zones
     tried = np.zeros(T.h.shape, bool)
     for _ in range(2 * MAX_FILL):
@@ -3616,11 +3624,23 @@ def fill_coverage(T, P, towns):
                     f"+{t} at {T.xy(*c)}")
                 ok = True
                 break
+        if not ok and dead_only:                 # no road reaches it from a town: ship-served from its shore
+            P.ship_land, P._landing = (dg <= 3000) & T.main & ~P.approach & ~T.wet, None
+            for t in usable(FILL.get(z, FILL[PLAIN])):
+                if P.place(t, 1, near=near, quiet=True, site="island"):
+                    c = P.placed[t][-1][:2]
+                    added.append((t, c, ZONE_NAMES.get(z, "?")))
+                    log(f"  dead zone {d.flat[k] / 1000:.1f} km from anything ({ZONE_NAMES.get(z, '?')}), no road "
+                        f"from a town: +{t} at {T.xy(*c)}, by ship from its shore")
+                    ok = True
+                    break
+            P.ship_land, P._landing = None, None
         if not ok:
             sl, d2 = window(T.h.shape, *g, int(2000 / DX))
             tried[sl] |= d2 <= 2000 ** 2
     # (4) regions still thinly served
-    region_pass(lambda x: x["share"] < 0.8, 3)
+    if not dead_only:
+        region_pass(lambda x: x["share"] < 0.8, 3)
     return added
 
 
