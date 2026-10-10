@@ -136,15 +136,20 @@ Themes and landmasses ("theme" in MAP_settings.json; absent = ria_coast)
   Interaction (islands theme, or several landmasses): make the player
             work all the islands and both sides of the main island's ridge.
             Regions: every landmass >= REGION_KM2 (smaller land: 'islets'),
-            a big one (islands theme) split along a dividing ridge where road
-            / straight between nearby lowland points across averages >=
-            RIDGE_DETOUR (over the pass or round the end) over a crest >=
-            RIDGE_CREST (ridge_sides). The two sides are two road units: at
-            most one street MST edge between them, a road edge if its route
-            passes edge_check, else a ridge link (like a sea link: the player
-            builds the pass road / tunnel); each side's towns connected by
-            their own edges; every region gets a town if one fits; towns off
-            the main unit need a road to their shore. Specialisation
+            a big one (islands theme) split along a dividing ridge
+            (ridge_sides): its crest line (the long, narrow band of high
+            ground, passes bridged) extended past both ends, kept when roads
+            between lowland facing its middle need >= RIDGE_DETOUR x straight
+            (over a pass or round an end); else by road lengths alone.
+            Road units = landmass x ridge side x road pocket (land roads at
+            grade <= 10 % join: steep spurs to the sea cut coasts into
+            pockets). A street MST edge between two units is a road edge if
+            its route passes edge_check, else a ridge / no-road link (like a
+            sea link: the player builds the pass road, a tunnel or ships);
+            the editor's network (the passing edges) must hold each unit's
+            towns in one piece (mst_split). Every region gets a town if one
+            fits; towns off the main unit need a road to their shore; the
+            gap fill adds fishing villages in coves (islands). Specialisation
             (specialise): a home region per land raw resource (forest,
             quarry, clay, oil; farms too on volcanic soil) - hilly regions
             for forest / quarry / oil, flat ones for clay, seldom the core
@@ -1523,20 +1528,36 @@ def link_check(T, R, a, b):
         r = edge_check(T, R, a, b)
         r["cross"] = True
         if not r["ok"]:
-            r.update(sea=True, ridge=True, why=["ridge link: " + "; ".join(r["why"])])
+            what = "ridge link" if T.region[a] != T.region[b] else "no-road link (road pockets)"
+            r.update(sea=True, ridge=True, why=[f"{what}: " + "; ".join(r["why"])])
         return r
     return dict(D=cdist(a, b), water=T.water_run(a, b)[0], low=False, L=np.inf, ratio=np.inf, ok=False, sea=True,
                 warn=False, why=["sea link (towns on different landmasses)"], path=[], bridge=0.0, low_bridge=False)
 
 
-def mst_split(T, cells, res):
-    """Towns on one landmass (road unit: a ridge side counts as one) are
-    road-connected through its own MST edges only if the MST (a tree over
-    all towns) holds exactly (units with towns - 1) edges between units
-    (sea links, ridge edges and links); each extra one splits a unit's
-    towns. Returns the number of extra ones."""
-    n_mass = len({int(units(T)[c]) for c in cells})
-    return max(0, sum(bool(r.get("sea") or r.get("cross")) for r in res) - (n_mass - 1))
+def mst_split(T, cells, res, edges):
+    """The street network the editor builds = the passing MST edges. The
+    towns of each road unit (a landmass; a dividing ridge's side) must lie
+    in one component of it (they may link through the other side of the
+    ridge by passing edges); sea links and ridge links (failing edges
+    between units) are expected. Returns the number of extra components
+    (sum over units of components - 1); 0 on a one-unit map whose edges
+    all pass."""
+    parent = list(range(len(cells)))
+
+    def root(a):
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+    for (a, b), r in zip(edges, res):
+        if r["ok"]:
+            parent[root(a)] = root(b)
+    U = units(T)
+    comps = {}
+    for k, c in enumerate(cells):
+        comps.setdefault(int(U[c]), set()).add(root(k))
+    return sum(len(v) - 1 for v in comps.values())
 
 
 def mst_checks(T, R, cells):
@@ -1555,7 +1576,115 @@ def compass(di, dj):
 
 
 def ridge_sides(T, R, mk):
-    """Split a landmass along a dividing ridge. Up to 32 lowland points
+    """Split a landmass along its dividing ridge: by the crest line
+    (ridge_spine), else by road lengths alone (ridge_roads: sides no road
+    joins). Returns (side masks, crest height m, detour across, within,
+    road between the sides) or None."""
+    return ridge_spine(T, R, mk) or ridge_roads(T, R, mk)
+
+
+def lowland_points(T, m, n, gap=1000.0):
+    """Up to n gentle lowland cells of mask m (< 150 m, slope < 12 %, off
+    the shore), >= gap m apart, farthest-point order."""
+    cand = np.argwhere(m & T.land & (T.slope < 0.12) & (T.h < 150) & (T.d_water >= 48))
+    if not len(cand):
+        return []
+    pts = [cand[len(cand) // 2]]
+    dmin = np.hypot(*(cand - pts[0]).T) * DX
+    while len(pts) < n:
+        k = int(np.argmax(dmin))
+        if dmin[k] < gap:
+            break
+        pts.append(cand[k])
+        dmin = np.minimum(dmin, np.hypot(*(cand - cand[k]).T) * DX)
+    return [tuple(int(v) for v in p) for p in pts]
+
+
+def ridge_spine(T, R, mk):
+    """The crest line of a dividing ridge: the high ground (>= 0.45 x the
+    landmass top, 150 m smoothed, gaps up to ~600 m - passes - bridged),
+    its largest band; long (>= 5 km and >= 35 % of the landmass along its
+    axis) and narrow (length >= 6 x the spread across it). The spine = median offset from
+    the band's axis per 400 m along it (smoothed), extended straight past
+    both ends; the land splits by which side of it a cell lies (round an
+    open end too). Kept when each side holds >= RIDGE_SHARE of the land and
+    the ridge is an obstacle: lowland points facing each other across its
+    middle 70 % (< 6 km apart) need roads >= RIDGE_DETOUR x straight
+    (median) - over a pass or round an end."""
+    hs = blur(np.where(mk, T.h, 0.0), 150)
+    top = float(hs[mk].max()) if mk.any() else 0.0
+    if top < 2 * RIDGE_CREST:
+        return None
+    hi = mk & (hs >= 0.45 * top)
+    lab, nl = ndimage.label(ndimage.binary_dilation(hi, disk_kernel(300).astype(bool)))
+    if not nl:
+        return None
+    k = int(np.argmax(np.bincount(lab[hi], minlength=nl + 1)[1:])) + 1
+    band = hi & (lab == k)
+    ii, jj = np.nonzero(band)
+    ci, cj = ii.mean(), jj.mean()
+    w, vec = np.linalg.eigh(np.cov(np.vstack([ii - ci, jj - cj])))
+    u, v = vec[:, 1], np.array([-vec[1, 1], vec[0, 1]])
+    pr = ((ii - ci) * u[0] + (jj - cj) * u[1]) * DX
+    pe = ((ii - ci) * v[0] + (jj - cj) * v[1]) * DX
+    mi, mj = np.nonzero(mk)
+    PR = ((mi - ci) * u[0] + (mj - cj) * u[1]) * DX
+    PE = ((mi - ci) * v[0] + (mj - cj) * v[1]) * DX
+    length = float(pr.max() - pr.min())
+    if length < max(5000.0, 0.35 * float(PR.max() - PR.min())) or length < 6 * float(pe.std()):
+        return None
+    edges = np.arange(pr.min(), pr.max() + 400.0, 400.0)
+    idx = np.digitize(pr, edges)
+    xs, ys, hc = [], [], []
+    for b in range(1, len(edges)):
+        sel = idx == b
+        if sel.sum() >= 3:
+            xs.append(float(pr[sel].mean()))
+            ys.append(float(np.median(pe[sel])))
+            hc.append(float(hs[ii[sel], jj[sel]].max()))
+    if len(xs) < 6:
+        return None
+    xs, ys = np.array(xs), np.convolve(np.pad(ys, 1, mode="edge"), np.ones(3) / 3, mode="valid")
+    n_end = min(4, len(xs) - 1)                              # end tangents over the last ~1.5 km
+    s0 = (ys[n_end] - ys[0]) / max(xs[n_end] - xs[0], 1.0)
+    s1 = (ys[-1] - ys[-1 - n_end]) / max(xs[-1] - xs[-1 - n_end], 1.0)
+    f = np.interp(PR, xs, ys)
+    f = np.where(PR < xs[0], ys[0] + s0 * (PR - xs[0]), np.where(PR > xs[-1], ys[-1] + s1 * (PR - xs[-1]), f))
+    A = np.zeros(mk.shape, bool)
+    A[mi[PE > f], mj[PE > f]] = True
+    B = mk & ~A
+    if min(A.sum(), B.sum()) < max(REGION_KM2 * 1e6 / (DX * DX), RIDGE_SHARE * mk.sum()):
+        return None
+    mid = np.zeros(mk.shape, bool)                            # lowland facing the middle of the ridge
+    inner = (PR > pr.min() + 0.15 * length) & (PR < pr.max() - 0.15 * length) & (np.abs(PE - f) <= 4000)
+    mid[mi[inner], mj[inner]] = True
+    pa, pb = lowland_points(T, A & mid, 8), lowland_points(T, B & mid, 8)
+    if len(pa) < 2 or len(pb) < 2:
+        return None
+    PB = np.array(pb)
+    cross, within, road = [], [], False
+    for c in pa:
+        L = R.run(R.init_at([c]), mode="road")[1]
+        for q, Lq in zip(pb, L[PB[:, 0], PB[:, 1]]):
+            D = cdist(c, q)
+            road |= bool(np.isfinite(Lq))
+            if D <= 6000:
+                cross.append(min(9.0, Lq / max(D, 1.0)) if np.isfinite(Lq) else 9.0)
+        for q in pa:
+            D = cdist(c, q)
+            if 0 < D <= 6000 and np.isfinite(L[q]):
+                within.append(L[q] / D)
+    if not cross:
+        return None
+    dc, dw = float(np.median(cross)), float(np.median(within)) if within else 1.0
+    crest = float(np.median(hc))
+    if dc < RIDGE_DETOUR or crest < RIDGE_CREST:
+        return None
+    return (A, B), crest, dc, dw, road
+
+
+def ridge_roads(T, R, mk):
+    """Split a landmass by road lengths alone. Up to 32 lowland points
     (gentle, < 150 m, >= 1 km apart, farthest-point order; pockets reaching
     < 15 % of the others dropped) and their road lengths (grade <= 10 %,
     short bridges: over a pass or round the ridge's end); every pair of
@@ -1568,18 +1697,9 @@ def ridge_sides(T, R, mk):
     the sides runs over high ground (RIDGE_CREST). Returns (side masks,
     crest height m, detour across, within, road between the sides) or
     None."""
-    low = mk & T.land & (T.slope < 0.12) & (T.h < 150) & (T.d_water >= 48)
-    cand = np.argwhere(low)
-    if len(cand) < 50:
+    pts = lowland_points(T, mk, 32)
+    if len(pts) < 6:
         return None
-    pts = [cand[len(cand) // 2]]
-    dmin = np.hypot(*(cand - pts[0]).T) * DX
-    while len(pts) < 32:
-        k = int(np.argmax(dmin))
-        if dmin[k] < 1000:
-            break
-        pts.append(cand[k])
-        dmin = np.minimum(dmin, np.hypot(*(cand - cand[k]).T) * DX)
     P_ = np.array(pts)
     L = np.full((len(pts), len(pts)), np.inf)
     for a, c in enumerate(pts):
@@ -1663,7 +1783,7 @@ def make_regions(T, R):
         if name in names:
             name += f" {len(T.reg) + 1}"
         names.add(name)
-        split = ridge_sides(T, R, mk) if T.theme == "islands" and cnt[k] >= RIDGE_KM2 and not volc else None
+        split = ridge_sides(T, R, mk) if T.theme == "islands" and cnt[k] >= RIDGE_KM2 and (k == big or not volc) else None
         if split is None:
             add(mk, "volcano" if volc else "island", int(k), name)
             continue
@@ -1676,12 +1796,48 @@ def make_regions(T, R):
             + ("" if road else "; no road (grade <= 10 %) over or round it"))
     if small.any():
         add(small, "islets", 0, "islets")
+    pocket = road_pockets(T, R)              # road units: landmass x ridge side x road pocket
+    key = np.where(T.wet, -1, T.unit.astype(np.int64) * 1000 + pocket)
+    _, inv = np.unique(key.ravel(), return_inverse=True)
+    T.unit = np.where(T.wet, 0, inv.reshape(key.shape) + 1)
     u = np.bincount(T.unit.ravel())
     u[0] = 0
     T.main_unit = int(np.argmax(u))
     for r in T.reg:
         r["worth"] = r["kind"] != "islets" and r["km2"] >= REGION_KM2
     log("  interaction regions: " + "; ".join(f"{r['name']} {r['km2']:.1f} km^2" for r in T.reg))
+
+
+def road_pockets(T, R):
+    """Road pockets: land a road (grade <= 10 %, short bridges) reaches from
+    a town or village footprint, one label per connected pocket (pockets
+    with < 0.3 km^2 of footprint and land no road reaches go to the nearest
+    pocket). Steep spurs to the sea cut a coast into pockets; a street MST
+    edge between two (no-road link) fails like a ridge link, and each
+    pocket's towns must be connected among themselves."""
+    fp = ((town_mask(T, 400, 600, 84, True) | village_mask(T, True)) & T.main).astype(bool)
+    pocket = np.zeros(T.h.shape, np.int64)
+    todo, k, sizes = fp.copy(), 0, {}
+    while todo.any() and k < 60:
+        c = np.unravel_index(int(np.argmax(todo)), todo.shape)
+        reach = np.isfinite(R.run(R.init_at([c]), mode="road")[1]) & ~T.wet & (pocket == 0)
+        reach[c] = True
+        k += 1
+        pocket[reach] = k
+        sizes[k] = float((reach & fp).sum() * DX * DX / 1e6)
+        todo &= ~reach
+    for q, a in sizes.items():
+        if a < 0.3:
+            pocket[pocket == q] = 0
+    big = [q for q, a in sizes.items() if a >= 0.3]
+    if not big:
+        return np.zeros(T.h.shape, np.int64)
+    _, (ii, jj) = ndimage.distance_transform_edt(pocket == 0, return_indices=True)
+    pocket = np.where(pocket > 0, pocket, pocket[ii, jj])
+    if len(big) > 1:
+        log(f"  road pockets (land roads at grade <= 10 % join; a landmass may hold several): {len(big)}, footprint km^2 "
+            + ", ".join(f"{sizes[q]:.1f}" for q in big))
+    return pocket
 
 
 def region_of(T, c):
@@ -2103,7 +2259,8 @@ class TownPicker:
         """(failing road edges + extra sea links, warnings), edges, checks."""
         edges = prim_mst([s["ij"] for s in sel])
         res = [self.check(sel[a], sel[b]) for a, b in edges]
-        bad = sum(not r["ok"] and not r.get("sea") for r in res) + mst_split(self.T, [s["ij"] for s in sel], res)
+        bad = (sum(not r["ok"] and not r.get("sea") for r in res)
+               + mst_split(self.T, [s["ij"] for s in sel], res, edges))
         return (bad, sum(r["warn"] for r in res)), edges, res
 
     def fits(self, s):
@@ -2200,6 +2357,43 @@ class TownPicker:
                              q=float(tq[c]), check=st, id=len(self.sites), gapfill=True,
                              note=f"gap fill, {T.d_sea[c] / 1000:.1f} km from the sea, h {T.h[c]:.0f} m"
                              + (", rougher footprint" if st else ""))
+                    self.sites.append(s)
+                    if self.fits(s):
+                        self.chosen.append(s)
+                        new.append(s)
+                        added = True
+                        break
+                    self.skipped.add(s["id"])
+                if not added:
+                    break
+        if T.theme == "islands":              # then fishing villages in the coves
+            new += self.fishing_villages(n, off, gap)
+        return new
+
+    def fishing_villages(self, n, off=None, gap=1000.0):
+        """Islands theme: fishing villages in coves and on coastal strips too
+        narrow for a town - a village footprint (250 m) within 800 m of the
+        sea, below 60 m, in any province but the range and mesa tops, spread
+        away from the towns, MST still passing (n is a cap)."""
+        T, V, new = self.T, TOWN["village"], []
+        rough = T.disk("rough4", V["r_fp"])
+        for check in ("village", "village_r"):
+            ok = (village_mask(T, check == "village_r") & (T.d_sea <= 800) & (T.d_water >= TOWN["shore"])
+                  & (T.h < 60) & (T.zone != RANGE) & (T.zone != MESA))
+            if off is not None:
+                ok &= off >= gap
+            while len(self.chosen) < n:
+                d_t = dist_to([s["ij"] for s in self.chosen], T.h.shape)
+                m = ok & (d_t >= V["spacing"])
+                score = np.where(m, (1.0 - rough) ** 2 * np.clip(d_t / 4000.0, 0.3, 1.0), -np.inf)
+                picks, _ = pick(score, 10, V["spacing"],
+                                lambda i, j: not site_check(T, *T.xy(i, j), "town", check)[1], tries=150)
+                added = False
+                for c in picks:
+                    s = dict(kind="fishing", ij=c, anchor=c, prio=0.4, size=V["size"], q=float(1.0 - rough[c]),
+                             check=check, id=len(self.sites), gapfill=True,
+                             note=f"cove / coastal strip, {T.d_sea[c]:.0f} m from the sea, h {T.h[c]:.0f} m"
+                             + (", rougher footprint" if check == "village_r" else ""))
                     self.sites.append(s)
                     if self.fits(s):
                         self.chosen.append(s)
@@ -3595,15 +3789,15 @@ def log_mst(towns, edges, res):
                     else "across the ridge, no road") if r.get("ridge") else f"{r['water']:4.0f} m of sea on the line"))
 
 
-def log_masses(T, towns, res):
+def log_masses(T, towns, res, edges):
     """Towns per landmass and whether each landmass's towns are connected
     through its own street MST edges."""
     if len({int(T.mass_lab[t["ij"]]) for t in towns}) < 2 and len(T.masses) < 2:
         return
-    split = mst_split(T, [t["ij"] for t in towns], res)
+    split = mst_split(T, [t["ij"] for t in towns], res, edges)
     log(f"\nlandmasses (land joined by bridges <= {BRIDGE:.0f} m): {len(T.masses)} with towns; "
         + ("each landmass's towns connected by its own street edges" if not split else
-           f"{split} extra sea link(s) - a landmass's towns are split"))
+           f"{split} extra network part(s) - a landmass's (or ridge side's) towns are split"))
     for k, ms in sorted(T.masses.items(), key=lambda kv: -kv[1]["km2"]):
         on = [t for t in towns if T.mass_lab[t["ij"]] == k]
         log(f"  {ms['kind']:<6} {ms['km2']:6.1f} km^2: {len(on):>2} towns ({', '.join(t['name'] for t in on)})")
@@ -3905,7 +4099,7 @@ def can_spawn(tag, have):
     return all(have & set(g) for g in INDUSTRIES[tag]["needs"])
 
 
-def validate(T, towns, industries, res, approach, spawn_ok=False):
+def validate(T, towns, industries, res, approach, spawn_ok=False, edges=()):
     rows, errors, warns = [], [], []
     for t in towns:
         st, bad = site_check(T, t["x"], t["y"], "town", t.get("check", ""))
@@ -3956,10 +4150,10 @@ def validate(T, towns, industries, res, approach, spawn_ok=False):
     for r in res:
         if not r["ok"] and not r.get("sea"):
             errors.append("street MST edge fails: " + "; ".join(r["why"]))
-    split = mst_split(T, [t["ij"] for t in towns], res)
+    split = mst_split(T, [t["ij"] for t in towns], res, edges)
     if split:
-        errors.append(f"{split} extra sea link(s) in the street MST: a landmass's towns are not connected through "
-                      "its own edges")
+        errors.append(f"{split} extra part(s) in the street network: a landmass's (or ridge side's) towns are not "
+                      "connected by passing edges")
     return rows, errors, warns
 
 
@@ -4097,7 +4291,7 @@ def main():
         log(f"\nchecking {args.check}: {len(towns)} towns, {len(industries)} industries; {nn_stats(towns)}")
         edges, res = mst_checks(T, R, [t["ij"] for t in towns])
         log_mst(towns, edges, res)
-        log_masses(T, towns, res)
+        log_masses(T, towns, res, edges)
         links = chain_links(T, R, towns, industries)
         log_links([ln for ln in links if ln["kind"] == "input"])
         cross = log_interaction(T, R, towns, industries, links) if interact else ()
@@ -4193,7 +4387,7 @@ def main():
     log_towns(T, towns)
     log_names(industries)
     log_mst(towns, edges, res)
-    log_masses(T, towns, res)
+    log_masses(T, towns, res, edges)
     if T.islets:
         served = [islet_served(T, isl, industries) for isl in T.islets]
         log(f"islets >= {ISLET_SITE_KM2} km^2 without a town: {sum(served)}/{len(served)} with a reason to go "
@@ -4219,7 +4413,8 @@ def main():
         title += f"; {n_linked}/{sum(r['worth'] for r in T.reg)} regions in cross-region chains"
     render(T, towns, industries, png, title, edges, res, links, cov, sites if args.debug else (), cross=cross)
 
-    rows, errors, warns = validate(T, towns, industries, res, P.approach, spawn_ok=mode not in ("all", "demand"))
+    rows, errors, warns = validate(T, towns, industries, res, P.approach, spawn_ok=mode not in ("all", "demand"),
+                                   edges=edges)
     summary(rows, towns, industries)
     n_want = sum(v for v in counts.values())
     log(f"\nplaced {len(towns)}/{n_towns} towns, {len(industries)} industries ({n_want} wanted + "
