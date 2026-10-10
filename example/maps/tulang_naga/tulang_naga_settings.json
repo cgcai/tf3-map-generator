@@ -1,0 +1,224 @@
+{
+  "file": "C:\\Users\\cgcai\\projects\\TF3MapGenerator\\out\\package\\tulang_naga\\map_heightmap.png",
+  "size_px": 4097,
+  "map_side_km": 16.384,
+  "seed": 3,
+  "theme": "islands",
+  "climate": "tropical",
+  "import_settings": {
+    "Minimum Height": -80.0,
+    "Maximum Height": 670.0,
+    "Water Level": 0
+  },
+  "land_fraction": 0.404,
+  "height_m": {
+    "min": -70.7,
+    "max": 664.3,
+    "land_median": 66.7
+  },
+  "land_slope_share": {
+    "<3%": 0.26,
+    "<8%": 0.364,
+    ">40%": 0.482
+  },
+  "sea_level_rise_m": 5.0,
+  "way_round_terraces_xy_m": [
+    [
+      4470,
+      3359
+    ]
+  ],
+  "island_sites": [
+    {
+      "xy_m": [
+        -4540,
+        4624
+      ],
+      "island_km2": 8.01,
+      "built": false,
+      "radius_m": 150,
+      "height_m": 8.9,
+      "slope150_pct": 3.9,
+      "water_m": 288
+    },
+    {
+      "xy_m": [
+        -832,
+        6596
+      ],
+      "island_km2": 0.92,
+      "built": true,
+      "radius_m": 155,
+      "height_m": 9.9,
+      "slope150_pct": 6.2,
+      "water_m": 223
+    },
+    {
+      "xy_m": [
+        5236,
+        6868
+      ],
+      "island_km2": 0.35,
+      "built": true,
+      "radius_m": 140,
+      "height_m": 4.5,
+      "slope150_pct": 8.1,
+      "water_m": 160
+    },
+    {
+      "xy_m": [
+        -5204,
+        112
+      ],
+      "island_km2": 0.97,
+      "built": true,
+      "radius_m": 155,
+      "height_m": 9.2,
+      "slope150_pct": 7.0,
+      "water_m": 233
+    },
+    {
+      "xy_m": [
+        3052,
+        -6288
+      ],
+      "island_km2": 0.44,
+      "built": true,
+      "radius_m": 155,
+      "height_m": 10.6,
+      "slope150_pct": 6.5,
+      "water_m": 218
+    },
+    {
+      "xy_m": [
+        6592,
+        -5472
+      ],
+      "island_km2": 3.22,
+      "built": false,
+      "radius_m": 150,
+      "height_m": 138.2,
+      "slope150_pct": 5.3,
+      "water_m": 477
+    }
+  ],
+  "plateau_island": {
+    "km2": 3.2,
+    "top_m": 169,
+    "access_pct": 8.0,
+    "above_half": 0.41,
+    "above_two_thirds": 0.22,
+    "slope_top_median_pct": 9.4
+  },
+  "infill_km2": 8.5,
+  "ridge": {
+    "island_length_km": 16.7,
+    "crest_length_km": 13.4,
+    "crest_share": 0.8,
+    "crest_peak_m": 662,
+    "ends_open": [
+      true,
+      false
+    ],
+    "lowest_saddle_m": 198,
+    "flat_lt3pct_side": {
+      "broad": 0.265,
+      "steep": 0.272
+    },
+    "main_km2": 92.8,
+    "other_islands": [
+      {
+        "km2": 8.0,
+        "flat_lt3pct": 0.223,
+        "largest_flat_ha": 121.1,
+        "top_m": 205
+      },
+      {
+        "km2": 3.2,
+        "flat_lt3pct": 0.103,
+        "largest_flat_ha": 24.6,
+        "top_m": 169
+      },
+      {
+        "km2": 1.0,
+        "flat_lt3pct": 0.198,
+        "largest_flat_ha": 10.7,
+        "top_m": 103
+      },
+      {
+        "km2": 0.9,
+        "flat_lt3pct": 0.198,
+        "largest_flat_ha": 10.2,
+        "top_m": 150
+      },
+      {
+        "km2": 0.5,
+        "flat_lt3pct": 0.432,
+        "largest_flat_ha": 27.5,
+        "top_m": 88
+      },
+      {
+        "km2": 0.4,
+        "flat_lt3pct": 0.324,
+        "largest_flat_ha": 9.9,
+        "top_m": 59
+      }
+    ],
+    "round_grade_pct": 3.0,
+    "round_parts_8pct": [
+      0.91,
+      0.019,
+      0.01
+    ],
+    "crossing_pct": 27.3,
+    "crossing_xy_m": [
+      40,
+      -3584
+    ],
+    "crossing_saddle_m": 660,
+    "way_round_level": 1
+  },
+  "volcano": null,
+  "plateau_island_xy_m": [
+    6160,
+    -6080
+  ],
+  "tombolos": 0,
+  "tombolos_xy_m": [],
+  "karst_islets_xy_m": [
+    -3888,
+    1760
+  ],
+  "lagoon_island": false,
+  "coral_cays_xy_m": [
+    [
+      6176,
+      5440
+    ],
+    [
+      -1952,
+      4864
+    ]
+  ],
+  "water_bodies": 1,
+  "edge_land_km2": 0.0,
+  "deep_harbours_xy_m": [
+    [
+      -2576,
+      -5392
+    ],
+    [
+      -6864,
+      6672
+    ]
+  ],
+  "islets_layer_km2": 3.43,
+  "params": {},
+  "biome_share": {
+    "0": 0.596,
+    "1": 0.058,
+    "2": 0.104,
+    "3": 0.201,
+    "4": 0.041
+  }
+}

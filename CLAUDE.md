@@ -436,7 +436,10 @@ world scale*, so judge maps at their real size.
   `example/maps/<slug>/`; `--verify example/maps/<slug>` regenerates and
   compares hashes (same backend: GPU and CPU differ by < 0.1 m).
 - **Example maps**: `example/maps/chaoshan_coast` (seed 17, Very Large,
-  tropical; the v12 test set, user-approved 2026-10-09). No hand edits.
+  tropical; the v12 test set, user-approved 2026-10-09);
+  `example/maps/tulang_naga` (islands seed 3) and `example/maps/bukit_meja`
+  (islands seed 11), the v62 test sets (user-approved 2026-10-10). No hand
+  edits.
 
 Test set for the user: `tf3_terrain.py --seed 17 --out out/vl7/s17`, then
 `place_towns_industries.py --map out/vl7/s17 --towns 20`; copy `heightmap`,

@@ -21,8 +21,10 @@ chain with the others.
 **Status:** work in progress. See `CLAUDE.md` for the design and current state.
 
 **Ready-made maps:** [`example/maps`](example/maps/), e.g.
-[Chaoshan Coast](example/maps/chaoshan_coast/) (seed 17, Tropical, Very Large
-1:1), with import steps. `tools/package_map.py` regenerates and packages a map
+[Chaoshan Coast](example/maps/chaoshan_coast/) (South China ria coast, seed 17),
+[Tulang Naga](example/maps/tulang_naga/) and [Bukit Meja](example/maps/bukit_meja/)
+(South-East Asian islands, seeds 3 and 11), all Tropical, Very Large 1:1, with
+import steps. `tools/package_map.py` regenerates and packages a map
 from its seed and verifies a package byte for byte.
 
 ## Setup (Windows, project-local venv)

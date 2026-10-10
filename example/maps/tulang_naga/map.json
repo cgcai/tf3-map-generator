@@ -1,0 +1,115 @@
+{
+  "name": "Tulang Naga",
+  "slug": "tulang_naga",
+  "description": "Dragon's Spine: a South-East Asian main island split by one long diagonal ridge, a coastal plain on its north-west side, a Langkawi-like cluster of islands and karst islets, and a rocky granite tail in the south.",
+  "seed": 3,
+  "theme": "islands",
+  "climate": "tropical",
+  "game": {
+    "title": "Transport Fever 3",
+    "climate": "Tropical",
+    "economy": "All industries",
+    "map_size": "Very Large 1:1",
+    "size_px": 4097,
+    "side_km": 16.384,
+    "import_settings": {
+      "Minimum Height": -80.0,
+      "Maximum Height": 670.0,
+      "Water Level": 0
+    },
+    "town_name_list": "Asia (suggested)"
+  },
+  "generator": {
+    "commit": "76de8e96bc51b2038cf5b65862123d115670044c",
+    "dirty": false,
+    "backend": "GPU",
+    "environment": {
+      "python": "3.14.4",
+      "numpy": "2.5.3",
+      "scipy": "1.18.1",
+      "numba": "0.68.0",
+      "PIL": "12.3.0",
+      "cupy": "14.2.0"
+    },
+    "commands": [
+      ".venv\\Scripts\\python.exe tf3_terrain.py --theme islands --climate tropical --seed 3 --size 4097 --out out/package/tulang_naga/map",
+      ".venv\\Scripts\\python.exe tools/place_towns_industries.py --map out/package/tulang_naga/map --towns 20 --industries demand --seed 1"
+    ],
+    "params_overridden": {},
+    "placement_seed": 1,
+    "industries_mode": "demand",
+    "towns_cap": 20
+  },
+  "hand_edited": false,
+  "terrain": {
+    "height_m": {
+      "min": -70.7,
+      "max": 664.3,
+      "land_median": 66.7
+    },
+    "land_fraction": 0.404,
+    "land_slope_share": {
+      "<3%": 0.26,
+      "<8%": 0.364,
+      ">40%": 0.482
+    },
+    "rivers": null,
+    "river_water_km2": null,
+    "deep_harbours_xy_m": [
+      [
+        -2576,
+        -5392
+      ],
+      [
+        -6864,
+        6672
+      ]
+    ]
+  },
+  "placement": {
+    "towns": 10,
+    "towns_cap": 20,
+    "industries": 23,
+    "street_mst": "7/7 edges buildable + 2 sea links (ships)",
+    "industry_set": "farm 2, livestock_farm 1, quarry 1, oil_well 1, forest 1, clay_pit 1, fishing_grounds 2, oil_platform 1, saw_mill 1, oil_refinery 1, bricks_works 1, cement_plant 1",
+    "town_needs": "bricks x3, cement x2, fish x5, fuel x3, meat x3, planks x2, vegetables x2"
+  },
+  "files": {
+    "tulang_naga_heightmap.png": {
+      "sha256": "4f740a9e09e8d62cb5f93fd5bc2e9fb0d05155513ee95c6a107eec2b9a1eb904",
+      "bytes": 11465368,
+      "what": "16-bit heightmap: Map Editor > Terrain > import heightmap"
+    },
+    "tulang_naga_biomes.png": {
+      "sha256": "70ca8e19338500616dc31597cac5cd56c305e0778edf7899ee21eff17e7c77ee",
+      "bytes": 217598,
+      "what": "biome image (5 tropical biomes, interval centres): Biomes tab"
+    },
+    "tulang_naga_islands.png": {
+      "sha256": "97b161c92dfbca4ef4bea880dce7b554fd3487d458e5a78cd390449df5288853",
+      "bytes": 36333,
+      "what": "islands layer mask: Biomes tab"
+    },
+    "tulang_naga_mountains.png": {
+      "sha256": "387d1f64e49a25640ddb3dfbe78bb776d240ef82c1cd0708b52af2a7db2fb334",
+      "bytes": 77083,
+      "what": "mountains layer mask: Biomes tab"
+    },
+    "tulang_naga_volcano.png": {
+      "sha256": "c438b3796160c6de9f06e49af28e2c8276fc2892c23865a22e8e6f16800329b6",
+      "bytes": 16362,
+      "what": "volcano layer mask (empty): Biomes tab"
+    },
+    "tulang_naga_towns_industries.lua": {
+      "sha256": "dd16155c92b55e3bca21fb836187fe406055ba0e46a47a26353fd0cdd08da691",
+      "bytes": 7527,
+      "what": "towns and starting industries: Towns & Industries import"
+    },
+    "tulang_naga_settings.json": {
+      "sha256": "0103ee23e3127825c507fdeacd8cc9c1dd9595c2ce1f1954170c6585bbbf54ac",
+      "bytes": 4154,
+      "what": "import settings and terrain statistics from the generator"
+    }
+  },
+  "created": "2026-10-10"
+}
