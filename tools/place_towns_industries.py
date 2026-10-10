@@ -453,7 +453,7 @@ BRIDGE = 250.0                 # longest bridge a town road can build (m), for t
 MASS_KM2 = 5.0                 # a landmass other than the largest hosts towns from this much land
 ISLET_KM2 = 0.8                # islands theme: an islet from this size may take a fishing village
 ISLET_SITE_KM2 = 0.25          # islands theme: islets from this size (without a town) get an island site ...
-ISLET_MAX = 6                  # ... at most this many (1 + 1 per 10 km^2 each)
+ISLET_MAX = 12                 # ... at most this many (1 + 1 per 10 km^2 each)
 ISLET_TYPES = ("forest", "quarry", "rubber_farm", "coal_mine", "iron_ore_mine")
 SEA_LINK = (90, 200, 255)      # sea links in the PNG (dashed)
 RIDGE_LINK = (255, 150, 40)    # ridge links (no road between the sides of a dividing ridge)
@@ -1606,8 +1606,8 @@ def ridge_spine(T, R, mk):
     its largest band; long (>= 5 km and >= 35 % of the landmass along its
     axis) and narrow (length >= 6 x the spread across it). The spine = median offset from
     the band's axis per 400 m along it (smoothed), extended straight past
-    both ends; the land splits by which side of it a cell lies (round an
-    open end too). Kept when each side holds >= RIDGE_SHARE of the land and
+    both ends; the land splits by which side of it a cell lies, and past
+    the ends (the way round) by which side is nearer by road. Kept when each side holds >= RIDGE_SHARE of the land and
     the ridge is an obstacle: lowland points facing each other across its
     middle 70 % (< 6 km apart) need roads >= RIDGE_DETOUR x straight
     (median) - over a pass or round an end."""
@@ -1653,6 +1653,13 @@ def ridge_spine(T, R, mk):
     A = np.zeros(mk.shape, bool)
     A[mi[PE > f], mj[PE > f]] = True
     B = mk & ~A
+    beyond = np.zeros(mk.shape, bool)                        # past the crest's ends (the way round):
+    beyond[mi[(PR < pr.min()) | (PR > pr.max())], mj[(PR < pr.min()) | (PR > pr.max())]] = True
+    if beyond.any():                                         # the side nearer by road, not the line
+        la = R.run(np.where(A & ~beyond, 0.0, np.inf), mode="road")[1]
+        lb = R.run(np.where(B & ~beyond, 0.0, np.inf), mode="road")[1]
+        A = (A & ~beyond) | (beyond & np.where(np.isfinite(la) | np.isfinite(lb), la < lb, A))
+        B = mk & ~A
     if min(A.sum(), B.sum()) < max(REGION_KM2 * 1e6 / (DX * DX), RIDGE_SHARE * mk.sum()):
         return None
     mid = np.zeros(mk.shape, bool)                            # lowland facing the middle of the ridge
@@ -2344,6 +2351,7 @@ class TownPicker:
         off = dist_to(pts, T.h.shape) if pts else None
         new += self.villages(n, off, gap)
         for st, ok in (("", town_mask(T, 400, 600, 84)), ("loose", town_mask(T, 400, 600, 84, True))):
+            retry = 4 if T.theme == "islands" else 0      # (islands: retry past failed picks)
             while len(self.chosen) < n:
                 m = ok & (dist_to([s["ij"] for s in self.chosen], T.h.shape) >= TOWN["min_spacing"])
                 if off is not None:
@@ -2365,7 +2373,12 @@ class TownPicker:
                         break
                     self.skipped.add(s["id"])
                 if not added:
-                    break
+                    if retry <= 0:
+                        break
+                    retry -= 1
+                    for c in picks:                  # (their street edges fail: try other ground)
+                        sl, d2 = window(T.h.shape, *c, int(400 / DX) + 1)
+                        ok[sl] &= d2 > 400 ** 2
         if T.theme == "islands":              # then fishing villages in the coves
             new += self.fishing_villages(n, off, gap)
         return new
@@ -2382,6 +2395,7 @@ class TownPicker:
                   & (T.h < 60) & (T.zone != RANGE) & (T.zone != MESA))
             if off is not None:
                 ok &= off >= gap
+            retry = 4 if T.theme == "islands" else 0      # (islands: retry past failed picks)
             while len(self.chosen) < n:
                 d_t = dist_to([s["ij"] for s in self.chosen], T.h.shape)
                 m = ok & (d_t >= V["spacing"])
@@ -2402,7 +2416,12 @@ class TownPicker:
                         break
                     self.skipped.add(s["id"])
                 if not added:
-                    break
+                    if retry <= 0:
+                        break
+                    retry -= 1
+                    for c in picks:                  # (their street edges fail: try other ground)
+                        sl, d2 = window(T.h.shape, *c, int(400 / DX) + 1)
+                        ok[sl] &= d2 > 400 ** 2
         return new
 
     def villages(self, n, off=None, gap=1000.0):
@@ -2425,6 +2444,7 @@ class TownPicker:
                 ok &= off >= gap
             valley = np.exp(-T.d_chan / 300.0)                       # by a stream (upper course) ...
             shelf = (1.0 - rough) ** 2                               # ... or a flat shelf
+            retry = 4 if T.theme == "islands" else 0      # (islands: retry past failed picks)
             while len(self.chosen) < n:
                 d_t = dist_to([s["ij"] for s in self.chosen], T.h.shape)
                 m = ok & (d_t >= V["spacing"])
@@ -2448,7 +2468,12 @@ class TownPicker:
                         break
                     self.skipped.add(s["id"])
                 if not added:
-                    break
+                    if retry <= 0:
+                        break
+                    retry -= 1
+                    for c in picks:                  # (their street edges fail: try other ground)
+                        sl, d2 = window(T.h.shape, *c, int(400 / DX) + 1)
+                        ok[sl] &= d2 > 400 ** 2
         return new
 
     def report(self, n):
@@ -2967,6 +2992,8 @@ class Placer:
         for t in self.towns:                 # bigger towns grow further
             block(score, *t["ij"], max(gap_t, town_gap(t, tag)))
         for k, pts in self.placed.items():
+            if site == "island" and T.theme == "islands" and INDUSTRIES[k]["water"]:
+                continue                     # (an islet's site and the fishing grounds off it share no road)
             for p in pts:
                 g = min(self.gap(tag), self.gap(k))          # FIELD_GAP between two field industries
                 block(score, *p[:2], max(own_spacing, g) if k == tag else g)
@@ -3447,32 +3474,51 @@ def islet_served(T, isl, industries):
 
 
 def islet_sites(T, P, usable, added):
-    """Islands theme: islets without a town (>= ISLET_SITE_KM2, largest
-    first; an island too rough for a town, e.g. a steep volcano, counts too)
-    get island industries reached by ship, 1 + 1 per 10 km^2, up to
-    ISLET_MAX in all: a resource with a consumer on the map (forest, quarry,
-    plantation, mines; the types least used so far first), else a quarry;
-    an islet under 2 km^2 with water industries within 1.5 km is served
-    already. Where no land site fits, fishing grounds off it (when fish is
-    wanted)."""
+    """Islands theme: every island (land component, >= ISLET_SITE_KM2,
+    largest first) with neither a town nor a land industry on it gets
+    island industries reached by ship, 1 + 1 per 10 km^2, up to ISLET_MAX
+    in all - a steep volcano too rough for a town, an islet a short way off
+    a bigger island (its land becomes island land: no road reaches it):
+    a resource with a consumer on the map (forest, quarry, plantation,
+    mines, farms, clay; the types least used so far first), else a quarry
+    or forest; where no land site fits, fishing grounds off it (when fish
+    is wanted). T.islets lists these islands. Other themes: T.islets as
+    keep_masses left it (landmasses that got no town)."""
+    if T.theme == "islands":
+        lab, nl = ndimage.label(~T.wet, structure=np.ones((3, 3)))
+        area = np.bincount(lab.ravel(), minlength=nl + 1) * DX * DX / 1e6
+        area[0] = 0
+        towns_ij = [t["ij"] for t in P.towns]
+        T.islets = []
+        for k in np.argsort(-area, kind="stable"):
+            if area[k] < ISLET_SITE_KM2:
+                break
+            m = lab == k
+            if not any(m[c] for c in towns_ij):
+                ii, jj = np.nonzero(m)
+                T.islets.append(dict(mask=m, km2=float(area[k]), centre=(int(ii.mean()), int(jj.mean()))))
     n, used = 0, {}
-    for isl in T.islets:
-        placed = [dict(tag=t, ij=p[:2]) for t, v in P.placed.items() for p in v]
-        on = sum(bool(isl["mask"][it["ij"]]) for it in placed)
-        if on or isl["km2"] < 2.0 and islet_served(T, isl, placed):
+    for isl in list(T.islets):
+        m = isl["mask"]
+        if any(m[p[:2]] for t, v in P.placed.items() if not INDUSTRIES[t]["water"] for p in v):
             continue
-        d = edt(isl["mask"])
+        if not T.islands[m].all():           # an islet bridged to a town's landmass: ship-served too
+            T.islands |= m
+            P._landing = None
+        d = edt(m)
+        on = 0
         for _ in range(1 + int(isl["km2"] // 10)):
             if n >= ISLET_MAX:
                 return
-            land = sorted(usable(ISLET_TYPES) or ["quarry"], key=lambda t: used.get(t, 0))   # (stable: usable order)
+            land = sorted(usable(ISLET_TYPES + ("farm", "livestock_farm", "clay_pit")), key=lambda t: used.get(t, 0))
+            land += [t for t in ("quarry", "forest", "farm") if t not in land]          # (stable: usable order)
             fish = ["fishing_grounds"] if P.placed["fishing_grounds"] and not on else []
             got = None
             for t in land + fish:
                 water = INDUSTRIES[t]["water"]
-                if water and islet_served(T, isl, [dict(tag=k, ij=p[:2]) for k, v in P.placed.items() for p in v]):
+                if water and islet_served(T, isl, [dict(tag=q, ij=p[:2]) for q, v in P.placed.items() for p in v]):
                     break
-                near = np.where(d <= 2000, np.exp(-(d / 1000) ** 2), 0.0) if water else isl["mask"].astype(float)
+                near = np.where(d <= 2000, np.exp(-(d / 1000) ** 2), 0.0) if water else m.astype(float)
                 if P.place(t, 1, near=near, quiet=True, site="" if water else "island"):
                     got = t
                     break
@@ -4132,6 +4178,9 @@ def validate(T, towns, industries, res, approach, spawn_ok=False, edges=()):
     for a in range(len(industries)):
         for b in range(a + 1, len(industries)):
             A, B = industries[a], industries[b]
+            if (T.theme == "islands" and "island" in (A["site"], B["site"])
+                    and INDUSTRIES[A["tag"]]["water"] != INDUSTRIES[B["tag"]]["water"]):
+                continue                     # an islet's site and fishing grounds off it (as Placer.excluded)
             if math.dist((A["x"], A["y"]), (B["x"], B["y"])) < IND_GAP - DX:
                 errors.append(f"{A['tag']} and {B['tag']} closer than {IND_GAP:.0f} m")
     have = set(count_by_tag(industries))
@@ -4389,11 +4438,13 @@ def main():
     log_mst(towns, edges, res)
     log_masses(T, towns, res, edges)
     if T.islets:
+        on = [any(isl["mask"][it["ij"]] for it in industries if not INDUSTRIES[it["tag"]]["water"])
+              for isl in T.islets]
         served = [islet_served(T, isl, industries) for isl in T.islets]
-        log(f"islets >= {ISLET_SITE_KM2} km^2 without a town: {sum(served)}/{len(served)} with a reason to go "
-            "(an industry on it or water industries within 1.5 km)"
-            + "".join(f"\n  not served: {isl['km2']:.2f} km^2 at {T.xy(*isl['centre'])}"
-                      for isl, s in zip(T.islets, served) if not s))
+        log(f"islands >= {ISLET_SITE_KM2} km^2 without a town: {sum(on)}/{len(on)} with an industry on it, "
+            f"{sum(served)}/{len(served)} with one on it or water industries within 1.5 km"
+            + "".join(f"\n  nothing on it: {isl['km2']:.2f} km^2 at {T.xy(*isl['centre'])}"
+                      for isl, o in zip(T.islets, on) if not o))
     links = chain_links(T, R, towns, industries)
     log_links(links)
     cross = log_interaction(T, R, towns, industries, links) if interact else ()
