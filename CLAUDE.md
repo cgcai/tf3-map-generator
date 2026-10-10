@@ -107,11 +107,19 @@ below hold for every theme.
   round it, over a pass or through a tunnel.
 - **Passes and the way round are optional** (user, 2026-10-10): one seeded
   draw, `isl_ridge_open` (own random stream; `--set` forces a level), sets
-  how open the ridge is: 0 sealed (no road at all: the player grades,
-  tunnels or uses boats), 1 one steep pass (13-18 %), 2 one moderate
-  pass or a way round, 3 an easy pass plus a gentle way round. The level
-  drawn is reported in settings.json and on the sheet. (Before: a gentle
-  way round at least one end on every map.)
+  how open the ridge is, from 0 sealed (no road at all: the player grades,
+  tunnels or uses boats) to 3 (a low col plus a gentle way round). The
+  level and the measured crossing and round grades are reported in
+  settings.json and on the sheet. (Before: a gentle way round at least
+  one end on every map.)
+- **No sculpted passes** (user, 2026-10-10, after the v54 s4 test: "reads
+  too artificial"): graded pass valleys (filled floors, lowered cols) were
+  removed. Cols come from the evolution only, over a random structural
+  low in the uplift (a band of less uplift across the spine); no grade
+  is guaranteed.
+- **Plains not dead flat** (same test): hills get the ria relief
+  exaggeration; plains keep relief (piedmont fans, swells, knolls, beach
+  ridges, dry channels) while staying buildable.
 - **Tombolos are broad isthmuses** (user, 2026-10-10), natural necks of
   land several hundred metres wide, not thin sand bars.
 - **Smaller islands are one terrain feature each** (no dividing ridge), and
