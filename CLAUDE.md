@@ -256,6 +256,16 @@ pipeline `generate_ria_coast` and the shared stages `raise_relief`,
 names from the game's `<name>.clima.lua` and a mask function. Every
 `_settings.json` records `theme` and `climate`; the tools read them.
 
+Opt-in shared options (params.py; off by default so the ria canonical map
+stays byte-identical, on in the islands theme): `flow_random` (coarse
+evolution draws each receiver among the downslope neighbours with
+probability ~ slope^p: no D8 grid snapping of trunk valleys, relief ~10 %
+higher; evolve needs `flow_random=..., seed=...`), `face_cap` (slope_cap
+holds the cap on both triangle faces of every 2x2 cell, not only per
+direction: 64.5 -> 55.1 deg max) and `crest_round_k` (`round_crests`
+before the fine incision: convexity-scaled lowering of knife-edge crests;
+`keep` protects cliffs and cones).
+
 The ria_coast pipeline:
 
 GPU backend (`xp.py`): 4 m array stages are `@xp.stage` functions (host

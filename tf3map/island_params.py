@@ -22,52 +22,67 @@ ISLAND_PARAMS = {
     "isl_spine_off": 0.3,       # ridge spine offset towards the steep side (share of the half-width)
     "isl_spine_w_steep": 0.42,  # uplift falls off over this share of the half-width on the steep side ...
     "isl_spine_w_broad": 0.85,  # ... and this on the broad side (coastal plain beyond)
-    "isl_u_spine": 9.0e-4,      # uplift (m/yr) on the spine crest (peaks ~400-700 m after the relief raise)
-    "isl_u_hill": 1.6e-4,       # uplift of the hill massifs
+    "isl_u_spine": 7.2e-4,      # uplift (m/yr) on the spine crest (peaks ~400-700 m after the relief raise)
+    "isl_u_hill": 1.45e-4,      # uplift of the hill massifs
     "isl_u_low": 1.0e-5,        # uplift of the coastal plain
     "isl_saddle_depth": 0.15,   # share of the spine uplift missing at saddles (passes)
     "isl_plain_frac": 0.45,     # outer share of the broad side that is coastal plain
     "isl_frac_low": 0.42,       # share of the rest of the main island in lowland basins
-    "isl_pocket_q": 0.3,        # pocket plains on the steep side's outer part where a noise > ~this
+    "isl_plain_gaps": 0.35,     # share of the broad side's plain band where hill spurs come down between plains
+    "isl_bench_w": 350.0,       # a coastal bench this wide (m) runs along the broad side, joining its plains
+    "isl_pocket_q": 0.6,        # pocket plains on the steep side's outer part where a noise > ~this
     # a second granite island in the largest free space (if there is room)
     "isl2_gap": 900.0,          # its distance from the main island and the volcano (m)
     "isl2_r_min": 700.0,        # its radius (m)
     "isl2_r_max": 2200.0,
     "isl2_u": 3.2e-4,           # its uplift (m/yr)
-    # limestone plateau island (built on the coarse grid after the rise, held fixed)
+    # limestone plateau island: an uplifted reef-limestone block, tilted (more uplift on one side),
+    # dissected by the evolution; an escarpment stands on its up-tilted coast, a coastal flat on the other
     "isl_plateau_area": 8.0e6,  # its expected area, for sizing the main island (m^2)
     "isl_plateau_r_min": 1000.0,  # its radius (m)
     "isl_plateau_r_max": 2300.0,
-    "isl_plateau_h_low_min": 20.0,   # height of its top at the low coast (m) ...
+    "isl_plateau_u": 2.2e-4,    # uplift (m/yr) on its up-tilted side (x0.12 on the low side)
+    "isl_plateau_k": 0.6,       # erodibility relative to granite (resistant limestone)
+    "isl_plateau_h_low_min": 20.0,   # (initial tilt: top on the low side ...
     "isl_plateau_h_low_max": 40.0,
-    "isl_plateau_h_high_min": 170.0, # ... and on the up-tilted side, above sheer sea cliffs (m)
+    "isl_plateau_h_high_min": 170.0, # ... and on the up-tilted side, m)
     "isl_plateau_h_high_max": 260.0,
-    "isl_plateau_hills": 30.0,  # knolls rolling its upper top (m)
-    "isl_plateau_valley_d": 30.0,   # dry valleys running down the dip (m deep)
-    "isl_plateau_cliff_deg": 50.0,  # its sea cliffs (up-tilted side only)
-    "isl_plateau_flat_min": 450.0,  # coastal flat (terrace and beach) on the low side (m wide)
-    "isl_plateau_flat_max": 700.0,
+    "isl_plateau_cliff_deg": 48.0,  # threshold slope of its escarpment (up-tilted side only)
     # the dividing ridge of the main island
-    "ridge_both_open": 0.25,    # share of seeds where both ends drop to a lowland gap (else one)
-    "ridge_end_min": 0.68,      # an open end starts to drop at this share of the half-length ...
-    "ridge_end_max": 0.85,      # ... (it is down 0.16 further on)
-    "ridge_gap_min": 0.22,      # an open end stops at least this far (share of the half-length) short of the tip
+    "ridge_both_open": 0.0,     # share of seeds where both ends drop to a lowland gap (else one)
+    "ridge_end_min": 0.8,       # an open end starts to drop at this share of the half-length ...
+    "ridge_end_max": 0.92,      # ... (it is down 0.12 further on)
+    "ridge_gap_min": 0.17,      # an open end stops at least this far (share of the half-length) short of the tip
     "ridge_tip_massif": 0.5,    # beyond the gap the tip rises again into hills on this share of the open ends
     "ridge_wrap": 0.3,          # at an open end, a coastal strip along the steep side reaches this far in
                                 #   (share of the half-length), joining the way round to that side's bays ...
     "ridge_wrap_w": 700.0,      # ... this wide (m)
     "ridge_p0": 0.2,            # probability of no pass ...
     "ridge_p1": 0.5,            # ... of one pass (else two)
-    "ridge_pass_depth": 0.4,    # share of the ridge uplift missing at a pass ...
+    "ridge_pass_depth": 0.5,    # share of the ridge uplift missing at a pass ...
     "ridge_pass_w": 650.0,      # ... over this half-length along the ridge (m)
-    "ridge_crest_min": 420.0,   # the crest is raised where it falls below this (coarse grid, m) ...
-    "ridge_pass_min": 260.0,    # ... and the passes below this
-    "ridge_bump_w": 500.0,      # ... by a bump this wide (m, e-folding) across the ridge line
+    "ridge_crest_min": 440.0,   # the crest is raised where it falls below this (coarse grid, m) ...
+    "ridge_pass_min": 250.0,    # ... and the passes below this
+    "pass_valley_w": 160.0,     # pass approaches: their aggraded floors reach this far from the valley line (m) ...
+    "pass_mouth_h": 25.0,       # ... from the saddle down to where the valley reaches this height (m)
+    "ridge_bump_w": 900.0,      # ... by scaling the relief, fading over this (m, e-folding) across the ridge line
     # alluvial plains: a fill surface rising inland, the hills stand out of it
-    "fill_plain_grad": 9.0e-3,  # its rise inland (m/m; varies +-50 % along the coast, half on the windward side) ...
+    "fill_plain_grad": 7.0e-3,  # its rise inland (m/m; varies +-50 % along the coast, half on the windward side) ...
     "fill_low_boost": 14.0,     # ... raised this much (m) in the lowland basins and the ridge's end gap ...
     "basin_undulation": 0.8,    # ... with a faint undulation (m)
-    "fill_foot_h": 25.0,        # concave footslope: hillsides blend into the plain over this height (m)
+    "fill_foot_h": 45.0,        # concave footslope: hillsides blend into the plain over this height (m) ...
+    "fill_apron_h": 6.0,        # ... and a colluvial apron raises the plain by up to this at the hill foot (m) ...
+    "fill_apron_l": 250.0,      # ... fading over this distance (m, e-folding)
+    "fill_pond_grad": 2.0e-3,   # closed hollows fill with this slope towards their outlet (m/m)
+    "fill_relax_n": 5000,       # relaxation steps of the plain surface (16 m cells)
+    "fan_a_min": 0.1e6,         # alluvial fans where a valley draining this much (m^2) opens onto the plain:
+    "fan_h": 2.0,               #   height fan_h + fan_hk sqrt(A km^2) (m) ...
+    "fan_hk": 4.0,
+    "fan_r": 180.0,             #   ... radius fan_r + fan_rk sqrt(A km^2) (m)
+    "fan_rk": 260.0,
+    "knoll_density": 0.25,      # low knolls (inselbergs) per km^2 of broad plain ...
+    "knoll_h_min": 8.0,         # ... this high (m)
+    "knoll_h_max": 35.0,
     "route_round_w": 320.0,     # the way round the ridge: a strip this wide (m) under 8 % grade ...
     "route_boost": 6.0,         # ... else the fill in the end gap is raised by this (m) per step
     # granite islets (satellites)
@@ -76,8 +91,8 @@ ISLAND_PARAMS = {
     "sat_r_min": 350.0,         # paleo radius (m)
     "sat_r_max": 850.0,
     "sat_u": 2.5e-4,            # uplift (m/yr): islets 50-300 m high
-    "sat_apron_r": 480.0,       # islets at least this big (paleo radius, m) stand on a flat apron (village, industry)
-    "sat_gap_min": 250.0,       # distance of the islets from the main island's paleo coast (m)
+    "sat_apron_r": 300.0,       # islets at least this big (paleo radius, m) stand on a flat apron (village, industry)
+    "sat_gap_min": 350.0,       # distance of the islets from the main island's paleo coast (m)
     "sat_gap_max": 2500.0,
     # sea-level rise and infill
     "infill_w": 300.0,          # sea arms narrower than this (m) ...
@@ -105,7 +120,7 @@ ISLAND_PARAMS = {
     "volc_strait_min": 650.0,   # separate volcano: strait width (m) ...
     "volc_strait_max": 1700.0,
     "volc_overlap": 0.3,        # joined: its coast overlaps the main island's by this share of its radius
-    "volc_lobe": 0.07,          # lava-fan lobes of the lower flanks (share of the radius)
+    "volc_lobe": 0.12,          # lava-fan lobes of the lower flanks (share of the radius)
     "volc_crater_r_min": 170.0, # summit crater rim radius (m) ...
     "volc_crater_r_max": 320.0,
     "volc_crater_d_min": 50.0,  # ... and depth below the rim (m)
@@ -129,11 +144,15 @@ ISLAND_PARAMS = {
     # tombolos
     "tombolo_n": 2,             # at most this many islets tied to a bigger island
     "tombolo_len_max": 1300.0,  # longest sand bar (m)
-    "tombolo_w": 45.0,          # half-width at its narrowest (m) ...
+    "tombolo_w": 70.0,          # half-width at its narrowest (m) ...
     "tombolo_flare": 3.0,       # ... flaring to this many times that where it meets the islands
     "tombolo_h": 1.6,           # crest height (m)
     "tombolo_isthmus_len": 950.0,  # the first bar, if at most this long (m), is a broad isthmus ...
-    "tombolo_isthmus_w": 300.0, # ... this half-width (m), room for a town
+    "tombolo_isthmus_w": 180.0, # ... this half-width at its neck (m), room for a town
+    # texture of the plains (4 m)
+    "beach_ridge_h": 0.35,      # beach ridges and swales near the shore: half-height (m) ...
+    "beach_ridge_l": 110.0,     # ... and spacing (m)
+    "plain_swell_h": 0.5,       # faint undulation inland (m)
     # beaches
     "beach_slope": 0.025,       # low shores rise at most this steeply from the waterline ...
     "beach_h": 6.0,             # ... where the land is lower than this (m)
@@ -165,11 +184,13 @@ ISLAND_PARAMS = {
     "isl_hong_h_max": 130.0,
     "isl_hong_gap_min": 50.0,   # ... width of its opening to the sea (m)
     "isl_hong_gap_max": 90.0,
+    "isl_hong_terrace": 260.0,  # ... and a sandy terrace up to this wide (m) on the side away from it
     # coral cays on reef platforms out in open water
     "isl_cays": 2,
     "isl_cay_d_min": 900.0,     # their distance from the nearest island (m)
     "isl_cay_d_max": 2600.0,
     # biome layers
+    "mtn_biome_h": 400.0,       # the interior (mountain) biome above about this height (feathered)
     "islet_max_h": 150.0,       # islands layer: only islets up to this height (the import scales heights under it)
 }
 
@@ -179,7 +200,19 @@ ISLAND_OVERRIDES = {
     "slr_min": 5.0,             # always some drowned valley mouths
     "relief_k_hill": 1.35,      # hills: a little less raised than on the ria coast (more flat land)
     "s_c_deg": 31.0,            # threshold hillslope (the ria coast: 33)
-    "fill_grad_lo": 0.04,       # alluvial floors also in the short, steeper island valleys
-    "fill_grad_hi": 0.12,
+    "fill_relief": 0.0,         # no backfilled valley floors (they ponded into raised platforms with
+                                #   scarps); the alluvial fill makes the plains and valley floors
     "biome_mtn_h": 380.0,       # interior biome on the spine and the volcano's upper cone
+    "flow_random": 1.0,         # random flow routing in the coarse evolution: no N-S/E-W snapped valleys
+    "face_cap": 1,              # the slope cap holds on every triangle face
+    "crest_round_k": 0.5,       # rounded granite crests (pipeline.round_crests)
+    # sea karst (landforms.karst_islands): a wider range of sizes, sheer towers, looser clusters
+    "karst_h_sigma": 0.6,
+    "karst_r_max": 320.0,
+    "karst_isl_r_scale": 0.55,
+    "karst_aspect_max": 2.5,
+    "karst_k_cluster": 0.75,
+    "karst_isl_cluster_frac": 0.22,
+    "karst_isl_density": 3.0,
+    "karst_isl_h_scale": 0.85,
 }
