@@ -479,6 +479,7 @@ REGION_LINE = (190, 140, 255)  # region borders and names in the PNG
 COVER_R = 2500.0               # land within this of a town or industry counts as served
 GAP_GOAL = 3000.0              # fill dead zones until no land is farther than this ...
 MAX_FILL = 8                   # ... with at most this many extra industries
+VILLAGES_ISL = 3               # islands: at most this many upland villages (>= 2.5 km from towns)
 DEMAND_FILL_ISL = 4            # islands theme, demand mode: at most this many such raw inputs (chain inputs only)
 DX = 16.0                      # analysis grid (m)
 C = int(DX / PX_FINE)          # fine pixels per analysis cell
@@ -534,7 +535,8 @@ SITES = {
     "tombolo": ("isthmus town", "T", 6.0, 1.2, 1500.0),
     "volcano": ("volcano-flank village", "F", 3.5, 0.6, 700.0),
     "islet": ("islet fishing village", "f", 3.0, 0.6, 500.0),
-    "fishing": ("fishing village", "w", 2.5, 0.6, 500.0),       # ... to here (island too rough for a town)
+    "fishing": ("fishing village", "w", 2.5, 0.6, 500.0),       # ... island too rough for a town
+    "plateau": ("plateau-top town", "Q", 5.0, 0.8, 1500.0),     # ... to here
     "coast": ("coastal plain", "P", 2.0, 0.9, 0.0),
     "plain": ("plain market town", "L", 1.8, 0.9, 0.0),
     "upland": ("hill valley town", "U", 1.5, 0.8, 0.0),
@@ -1911,9 +1913,9 @@ def region_of(T, c):
 # --------------------------------------------------------------------------
 # town sites
 
-def town_mask(T, h_max, edge=None, shore=None, loose=False, anywhere=False):
+def town_mask(T, h_max, edge=None, shore=None, loose=False, anywhere=False, mesa_ok=False):
     """Cells whose town footprint should pass (16 m pre-check); anywhere:
-    on any land, not only the town landmasses."""
+    on any land, not only the town landmasses; mesa_ok: plateau tops too."""
     rough = T.disk("rough4", TOWN["r_fp"])
     dry = T.disk("land", TOWN["r_fp"])
     ms = T.dry_slope(TOWN["r_fp"])
@@ -1921,7 +1923,7 @@ def town_mask(T, h_max, edge=None, shore=None, loose=False, anywhere=False):
     return (T.land & (anywhere or T.main) & (T.slope < TOWN["flat_s"] + 0.01 * loose) & (rough <= r_max)
             & (dry >= d_min) & (ms < s_max) & (T.d_water >= (shore or TOWN["shore"])) & (T.h < h_max)
             & (T.d_head >= TOWN["head"]) & (T.d_edge >= (edge or TOWN["edge"])) & (T.zone != RANGE)
-            & (T.zone != MESA))
+            & ((T.zone != MESA) | mesa_ok))
 
 
 def village_mask(T, relaxed=False, anywhere=False):
@@ -2131,10 +2133,13 @@ def find_sites(T, R, rng):
     if not rivers:
         island_sites(T, add, ok_lo, ok_up, outlet)
     # generic coastal-plain, plain and hill-valley towns, spread over the
-    # flats; looser height / edge / shore limits as fallbacks
-    noise = np.clip(1 + 0.15 * smooth_noise(T.h.shape, rng, 600), 0.6, 1.4)
+    # flats; looser height / edge / shore limits as fallbacks (islands: one
+    # town per plain patch and the plateau-top town instead - no filler)
+    if not rivers:
+        plain_sites(T, add)
+    noise = np.clip(1 + 0.15 * smooth_noise(T.h.shape, rng, 600), 0.6, 1.4) if rivers else None
     taken = np.zeros(T.h.shape, bool)
-    for f, (h_max, edge, shore, loose) in ((1.0, (TOWN["h_max"], None, None, False)), (0.75, (250, 800, None, False)),
+    for f, (h_max, edge, shore, loose) in () if not rivers else ((1.0, (TOWN["h_max"], None, None, False)), (0.75, (250, 800, None, False)),
                                            (0.55, (400, 600, 84, False)), (0.4, (400, 600, 84, True))):
         ok = town_mask(T, h_max, edge, shore, loose) & ~taken
         s = np.where(ok, tq * noise, -np.inf)
@@ -2154,6 +2159,39 @@ def find_sites(T, R, rng):
     for k, s_ in enumerate(sites):
         s_["id"] = k
     return sites
+
+
+def plain_sites(T, add):
+    """Islands theme, towns on the plains (no filler): one near the centre
+    (pole) of every flat patch (< 4 %, opened) of >= 0.8 km^2 on the town
+    landmasses, one more per further 5 km^2 (>= 2.5 km apart) - a coastal
+    plain town within 2 km of the sea, else a plain market town; and the
+    plateau-top town (settings.json plateau_island_xy_m)."""
+    fl = ndimage.binary_opening(T.land & T.main & (T.slope < 0.04), iterations=2)
+    lab, nl = ndimage.label(fl)
+    area = np.bincount(lab.ravel(), minlength=nl + 1) * DX * DX / 1e6
+    area[0] = 0
+    for k in np.argsort(-area, kind="stable"):
+        if area[k] < 0.8:
+            break
+        m = lab == k
+        inner = np.where(m, ndimage.distance_transform_edt(m), 0.0)
+        poles = []
+        for _ in range(1 + int((area[k] - 0.8) // 5)):
+            d = dist_to(poles, T.h.shape) if poles else np.full(T.h.shape, 1e9)
+            sc = np.where(m & (d >= 2500), inner, -1.0)
+            c = np.unravel_index(int(np.argmax(sc)), sc.shape)
+            if sc[c] <= 0:
+                break
+            poles.append(c)
+        for c in poles:
+            kind = "coast" if T.d_sea[c] < 2000 else "plain"
+            add(kind, c, SITES[kind][2] * min(2.0, (area[k] / 2.0) ** 0.4),
+                f"centre of a {area[k]:.1f} km^2 {'coastal ' if kind == 'coast' else ''}plain", r_m=1200.0)
+    xy = T.settings.get("plateau_island_xy_m")
+    if xy:                                   # the tableland's top: a town up there (its own landmass)
+        add("plateau", T.cell(*xy), SITES["plateau"][2], "on the tableland top",
+            ok=town_mask(T, 600, 600, 84, mesa_ok=True), r_m=1500.0)
 
 
 def necks(T, r_m=600.0, part_km2=1.0):
@@ -2273,8 +2311,8 @@ def pick(score, n, spacing, accept, repel=0.0, tries=400):
 
 TYPE_ORDER = ["estuary", "delta", "mouth", "islands", "basin", "karst", "gateway", "confluence", "valley",
               "bayhead", "cove"]
-TYPE_ORDER_ISL = ["harbour", "beach", "tombolo", "islands", "basin", "gateway", "valley", "bayhead", "volcano",
-                  "islet", "cove", "fishing"]
+TYPE_ORDER_ISL = ["harbour", "beach", "tombolo", "plateau", "islands", "basin", "gateway", "valley", "bayhead",
+                  "volcano", "islet", "cove", "fishing"]
 
 
 class TownPicker:
@@ -2409,9 +2447,10 @@ class TownPicker:
         tq = town_quality(T)
         pts = list(keep_off) + self.avoid
         off = dist_to(pts, T.h.shape) if pts else None
+        if T.theme == "islands":                # only upland villages on shelves and spurs, no filler
+            return self.villages(min(n, len(self.chosen) + VILLAGES_ISL), off, gap)
         new += self.villages(n, off, gap)
         for st, ok in (("", town_mask(T, 400, 600, 84)), ("loose", town_mask(T, 400, 600, 84, True))):
-            retry = 4 if T.theme == "islands" else 0      # (islands: retry past failed picks)
             while len(self.chosen) < n:
                 m = ok & (dist_to([s["ij"] for s in self.chosen], T.h.shape) >= TOWN["min_spacing"])
                 if off is not None:
@@ -2433,55 +2472,7 @@ class TownPicker:
                         break
                     self.skipped.add(s["id"])
                 if not added:
-                    if retry <= 0:
-                        break
-                    retry -= 1
-                    for c in picks:                  # (their street edges fail: try other ground)
-                        sl, d2 = window(T.h.shape, *c, int(400 / DX) + 1)
-                        ok[sl] &= d2 > 400 ** 2
-        if T.theme == "islands":              # then fishing villages in the coves
-            new += self.fishing_villages(n, off, gap)
-        return new
-
-    def fishing_villages(self, n, off=None, gap=1000.0):
-        """Islands theme: fishing villages in coves and on coastal strips too
-        narrow for a town - a village footprint (250 m) within 800 m of the
-        sea, below 60 m, in any province but the range and mesa tops, spread
-        away from the towns, MST still passing (n is a cap)."""
-        T, V, new = self.T, TOWN["village"], []
-        rough = T.disk("rough4", V["r_fp"])
-        for check in ("village", "village_r"):
-            ok = (village_mask(T, check == "village_r") & (T.d_sea <= 800) & (T.d_water >= TOWN["shore"])
-                  & (T.h < 60) & (T.zone != RANGE) & (T.zone != MESA))
-            if off is not None:
-                ok &= off >= gap
-            retry = 4 if T.theme == "islands" else 0      # (islands: retry past failed picks)
-            while len(self.chosen) < n:
-                d_t = dist_to([s["ij"] for s in self.chosen], T.h.shape)
-                m = ok & (d_t >= V["spacing"])
-                score = np.where(m, (1.0 - rough) ** 2 * np.clip(d_t / 4000.0, 0.3, 1.0), -np.inf)
-                picks, _ = pick(score, 10, V["spacing"],
-                                lambda i, j: not site_check(T, *T.xy(i, j), "town", check)[1], tries=150)
-                added = False
-                for c in picks:
-                    s = dict(kind="fishing", ij=c, anchor=c, prio=0.4, size=V["size"], q=float(1.0 - rough[c]),
-                             check=check, id=len(self.sites), gapfill=True,
-                             note=f"cove / coastal strip, {T.d_sea[c]:.0f} m from the sea, h {T.h[c]:.0f} m"
-                             + (", rougher footprint" if check == "village_r" else ""))
-                    self.sites.append(s)
-                    if self.fits(s):
-                        self.chosen.append(s)
-                        new.append(s)
-                        added = True
-                        break
-                    self.skipped.add(s["id"])
-                if not added:
-                    if retry <= 0:
-                        break
-                    retry -= 1
-                    for c in picks:                  # (their street edges fail: try other ground)
-                        sl, d2 = window(T.h.shape, *c, int(400 / DX) + 1)
-                        ok[sl] &= d2 > 400 ** 2
+                    break
         return new
 
     def villages(self, n, off=None, gap=1000.0):
@@ -2504,10 +2495,9 @@ class TownPicker:
                 ok &= off >= gap
             valley = np.exp(-T.d_chan / 300.0)                       # by a stream (upper course) ...
             shelf = (1.0 - rough) ** 2                               # ... or a flat shelf
-            retry = 4 if T.theme == "islands" else 0      # (islands: retry past failed picks)
             while len(self.chosen) < n:
                 d_t = dist_to([s["ij"] for s in self.chosen], T.h.shape)
-                m = ok & (d_t >= V["spacing"])
+                m = ok & (d_t >= (2500.0 if T.theme == "islands" else V["spacing"]))
                 score = np.where(m, (0.4 + valley) * shelf * np.clip(d_t / 4000.0, 0.3, 1.0)
                                  * (0.6 + 0.4 * np.clip(T.h / 300.0, 0.0, 1.0)), -np.inf)
                 picks, _ = pick(score, 10, V["spacing"],
@@ -2528,12 +2518,7 @@ class TownPicker:
                         break
                     self.skipped.add(s["id"])
                 if not added:
-                    if retry <= 0:
-                        break
-                    retry -= 1
-                    for c in picks:                  # (their street edges fail: try other ground)
-                        sl, d2 = window(T.h.shape, *c, int(400 / DX) + 1)
-                        ok[sl] &= d2 > 400 ** 2
+                    break
         return new
 
     def report(self, n):
