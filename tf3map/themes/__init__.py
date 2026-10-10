@@ -64,6 +64,6 @@ def describe_themes():
         if over:
             out.append(f"    overrides: {', '.join(f'{k}={v}' for k, v in over.items())}")
         if own:
-            out.append(f"    + {own} theme parameters (tf3map/themes/{t.name}.py)")
+            out.append(f"    + {own} parameters of its own (--set key=value; see the theme's module)")
         out.append("")
     return "\n".join(out).rstrip()

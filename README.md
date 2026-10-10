@@ -1,11 +1,22 @@
 # TF3 Map Generator
 
-Generates realistic heightmaps for Transport Fever 3, modelled on the tropical
-South China coast: a ria coastline with drowned valleys and islands, a delta
-plain, flat valley floors between steep gullied hills, and ranges inland. It
-simulates landscape evolution, a post-glacial sea-level rise, delta building
-and 4 m gully incision, and carves rivers below TF3's flat 0 m water plane so
-they hold water connected to the sea.
+Generates realistic heightmaps for Transport Fever 3, with biome masks and a
+towns-and-industries file for the Map Editor. It simulates landscape
+evolution, a post-glacial sea-level rise and 4 m gully incision, then shapes
+coasts, reefs and landforms for the chosen **theme**:
+
+- `ria_coast` (default): the tropical South China coast. A ria coastline with
+  drowned valleys and islands, a delta plain, flat valley floors between
+  steep gullied hills, ranges inland, rivers carved below TF3's flat 0 m
+  water plane.
+- `islands`: a South-East Asian archipelago. A main island divided by a
+  ridge you have to route round, granite islands on flat aprons, a limestone
+  plateau island, tombolos, sea karst, coral reefs, no rivers; an optional
+  volcano.
+
+`--list-themes` lists them. Towns and industries are placed where they
+would really be, and on island maps every island gets a role in a supply
+chain with the others.
 
 **Status:** work in progress. See `CLAUDE.md` for the design and current state.
 
@@ -33,17 +44,26 @@ Without it, or with `--cpu` / `TF3_GPU=0`, everything runs on the CPU.
 
 ```
 .venv\Scripts\python.exe tf3_terrain.py --seed 3 --size 4097 --out out\seed3
+.venv\Scripts\python.exe tf3_terrain.py --theme islands --seed 3 --out out\isl3
+.venv\Scripts\python.exe tf3_terrain.py --list-themes
 ```
 
 `--size 4097` is a Very Large 1:1 map (16.4 km); a run takes about a minute.
-Other options: `--water` (sea share), `--drops` (extra droplet erosion),
-`--debug` (stage previews) and `--set key=value` to override any parameter in
-`tf3map/params.py`.
+Other options: `--theme`, `--climate` (the game climate; tropical so far),
+`--water` (sea share; default per theme), `--drops` (extra droplet erosion),
+`--debug` (stage previews) and `--set key=value` to override any parameter of
+the theme (`tf3map/params.py` plus the theme's own).
 
 Compare several seeds at once (runs in parallel, writes a contact sheet):
 
 ```
 .venv\Scripts\python.exe tools\contact_sheet.py --tag try1 --seeds 3 5 7 11 19 23 --jobs 6
+```
+
+Towns and industries (writes the editor's import file and a placement map):
+
+```
+.venv\Scripts\python.exe tools\place_towns_industries.py --map out\seed3 --towns 20
 ```
 
 Outputs in `out\`:

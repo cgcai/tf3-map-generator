@@ -27,6 +27,16 @@ generator (`.gen.lua` + node tree) is explicitly **not** required.
 
 ## Design direction (from the user)
 
+**Themes** (2026-10-09): the generator makes several landscape styles,
+`--theme NAME` (`--list-themes`); `ria_coast` (below, the default) and
+`islands` (see "Islands theme"). Do not fixate on tropical: themes list the
+game climates they support (`--climate`), and new themes/climates must fit
+the seam (`tf3map/themes/`, `tf3map/climates.py`). The rules on water,
+ports, dredging, water level, size, economy and town/industry placement
+below hold for every theme.
+
+### ria_coast (default)
+
 - **Tropical biome, modelled on the South China coast** (eastern Guangdong /
   southern Fujian: Shantou and the Han River delta, Xiamen, Hong Kong):
   ria coast with drowned valleys, bays and steep granite islands; a flat
@@ -84,6 +94,32 @@ generator (`.gen.lua` + node tree) is explicitly **not** required.
   mouth; upstream the valley floor rises and the banks get higher and
   steeper (the flat water plane forbids a climbing river); no beach-like
   gentle banks.
+
+### Islands theme (user, 2026-10-09/10)
+
+- Why: the game's tropical climate is tuned for an archipelago (its native
+  generator has Ocean/Islands sliders, no rivers, sand on every shore).
+  **South-East Asian islands** (Taiwan, Phuket, Bali, Singapore, Java,
+  Borneo, Koh Samui/Phangan, Langkawi, Lantau, Nusa Penida, El Nido...).
+  **Avoid rivers.** Sea on all edges, one connected water body.
+- **Force the player to interact with all islands.** The **main island is
+  divided by a central ridge** (a continuous crest, high passes) so routes
+  must go round it (a gentle way round at least one end), over a pass or
+  through a tunnel.
+- **Smaller islands are one terrain feature each** (no dividing ridge), and
+  **each must support a town or an industry** (buildable) while looking
+  natural; game concessions are fine (flat aprons/terraces) as long as it
+  stays visually appealing.
+- **Only formations of the region**: no Guilin tower karst on land and no
+  Danxia (they do not occur with these islands); sea karst islets (Phang
+  Nga, El Nido) are regional and stay.
+- **The volcano is optional, off by default** (`isl_volcano=1`): it took a
+  lot of space for a cosmetic feature. When on: compact, < ~950 m (the
+  game's volcano layer only counts below 1000 m).
+- Town/industry rules carry over. The placement tool gives every island
+  (and each side of the ridge) a role linked to other regions by chains.
+- Industry names: the Lua has no name field (the editor's record has none;
+  the game names industries from the map's name list).
 
 ## Paths (this machine)
 
@@ -202,13 +238,25 @@ generator (`.gen.lua` + node tree) is explicitly **not** required.
   industries (17/27: collisions, construction not possible, incline). The
   game log is `crash_dump\stdout.txt`. Save the map after Generate.
 
-## Pipeline (`tf3_terrain.py` -> `tf3map/pipeline.py`)
+## Pipeline (`tf3_terrain.py` -> theme -> `tf3map/pipeline.py`)
 
-Package layout: `params.py` (all tunables, overridable with
-`--set key=value`), `layout.py`, `evolve.py`, `coast.py`, `rivers.py`,
-`landforms.py` (Danxia mesas, tower karst, karst islands), `biomes.py`,
-`kernels.py` (numba), `noise.py`, `render.py`, `pipeline.py`, `xp.py`
-(optional GPU backend).
+Package layout: `params.py` (shared tunables, overridable with
+`--set key=value`), `themes/` (registry: `Theme` = name, title, summary,
+inspiration, climates, CLI defaults, params merged over PARAMS, generate;
+`ria_coast.py`, `islands.py`), `climates.py` (game climates: biome and layer
+names, mask writer; tropical only), `layout.py`, `evolve.py`, `coast.py`,
+`rivers.py`, `landforms.py` (Danxia mesas, tower karst, karst islands),
+`islands.py` + `island_params.py` (the islands theme), `biomes.py`,
+`kernels.py` (numba), `noise.py`, `render.py`, `pipeline.py` (the ria
+pipeline `generate_ria_coast` and the shared stages `raise_relief`,
+`valley_floors`, `fine_incision`, `slope_cap`, `export`), `xp.py`
+(optional GPU backend). Adding a theme: a module in `themes/` with `THEME`
+(import its pipeline inside `generate`) and one line in
+`themes/__init__.py`. Adding a climate: an entry in `climates.py` with the
+names from the game's `<name>.clima.lua` and a mask function. Every
+`_settings.json` records `theme` and `climate`; the tools read them.
+
+The ria_coast pipeline:
 
 GPU backend (`xp.py`): 4 m array stages are `@xp.stage` functions (host
 arrays in/out, `xp.np`/`xp.nd` inside; CPU redo on out-of-memory; must not
@@ -281,6 +329,21 @@ wheels, no toolkit needed).
     coast biome only within `biome_coast_d` of the sea), `*_preview.png`,
     `*_preview_crop.png`; `--debug` adds stage previews and a dump.
 
+The islands pipeline (`islands.generate`): island layout (main island as a
+bent superellipse with an off-centre spine, satellites, plateau and
+optional volcano sites; sea on all edges) -> evolution graded to the paleo
+coast -> 5 m sea-level rise -> infill (narrow arms and bays silted into
+bay-head / strand plains: no river-like water) -> evolution after the rise
+-> `ensure_ridge` (crest kept high) and `ensure_route_round` (a gentle way
+round one end; a graded col only as a last resort) -> `raise_relief` ->
+alluvial plains as a fill surface `max(hills, fill)` with a footslope ->
+upsample -> plateau island rebuild, optional volcano -> `fine_incision` ->
+tombolos -> reef sea floor (fringing reefs by shelter, gaps at bay heads,
+two deep harbours) -> beach faces -> sea karst + lagoon island, coral cays
+-> `slope_cap` -> `export` (islands mask = small low islets only, volcano
+mask = the cone); `ridge_report` adds ridge and per-island stats
+(`ridge`, `other_islands`) to settings.json.
+
 Timing on this machine (Core Ultra 9 285H, 16 cores, RTX 5070 Laptop): 3585
 map ~68 s on the CPU, ~52 s with the GPU (rest is numba); much slower while
 the game or other runs load the CPU. A 1025 or 2049 map is a *different
@@ -288,7 +351,12 @@ world scale*, so judge maps at their real size.
 
 ### Tools
 
-- `tools/contact_sheet.py --tag NAME --seeds 3 7 11 19 5 23 --jobs 6 [-- --set k=v]`
+- `tf3_terrain.py [--theme NAME] [--climate C] --seed S --out PREFIX`;
+  `--list-themes` lists the themes (title, climates, default sea share,
+  inspiration, overrides). The project skill `.claude/skills/tf3-map`
+  describes the whole workflow (themes, sheets, placement, test sets,
+  packaging).
+- `tools/contact_sheet.py [--theme NAME] --tag NAME --seeds 3 7 11 19 5 23 --jobs 6 [-- --set k=v]`
   runs seeds in parallel and writes `out/sheets/NAME.png` (tiles with slope
   and river stats, targets coloured) and `NAME.json`. `--image crop` shows
   the 4 m crops, `--reuse` skips finished seeds.
@@ -312,10 +380,25 @@ world scale*, so judge maps at their real size.
   Industry names cannot be imported (the editor's record has position,
   angle, onWater, fileName, tag); the game names them "<random town from
   the map's name list> <type>", so pick the Chinese name list when
-  creating the editor map. The log/PNG suggest "<nearest town> <type>".
+  creating the editor map (Asia for the islands theme). The log/PNG
+  suggest "<nearest town> <type>".
+  Several landmasses (islands theme, or any map with them): towns go on
+  every landmass with room (>= 5 km^2 with a town footprint; islets with a
+  village footprint); an MST edge between landmasses is a **sea link**
+  (the editor fails it; ships), but each landmass's towns must connect by
+  their own edges. **Interaction regions**: each landmass >= 2 km^2 (small
+  islets grouped) and the main island's two sides of its dividing ridge
+  (split where road distance across is >= 1.6x straight); raw resources get
+  a home region (`specialise`), town needs favour cargo made elsewhere, and
+  `link_regions` gives every region a chain partner in another region (by
+  ship, round the ridge or over the pass). At most one street edge crosses
+  the ridge (a "ridge link" if the editor cannot build it). Island site
+  types: harbour town, bay-head beach town, isthmus town, volcano-flank
+  village, islet fishing village; no river types. Town names follow the
+  theme (`NAME_SETS`: South China / South-East Asian).
 - `tools/extract_game_files.py`: the game's zipped Lua/JSON to
   `out/game_files/` for reading.
-- `tools/package_map.py --name NAME --seed S [--towns 20]` regenerates a
+- `tools/package_map.py [--theme NAME] --name NAME --seed S [--towns 20]` regenerates a
   map from scratch with the committed code and packages it under
   `example/maps/<slug>/`; `--verify example/maps/<slug>` regenerates and
   compares hashes (same backend: GPU and CPU differ by < 0.1 m).
