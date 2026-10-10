@@ -160,7 +160,7 @@ def package(a):
         files=files,
         created=datetime.date.today().isoformat(),
     )
-    (dest / "map.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+    (dest / "map.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8", newline="\n")
     write_readme(dest, meta)
     write_index()
     print(f"packaged {dest} (commit {commit[:8]}{', DIRTY tree' if dirty else ''}, backend {meta['generator']['backend']})")
@@ -213,7 +213,7 @@ def write_readme(dest, m):
         "| `map.json` | seed, commands, commit, import settings, statistics, file hashes |",
         "",
     ]
-    (dest / "README.md").write_text("\n".join(lines), encoding="utf-8")
+    (dest / "README.md").write_text("\n".join(lines), encoding="utf-8", newline="\n")
 
 
 def write_index():
@@ -228,7 +228,7 @@ def write_index():
         "Packaged maps from this generator, ready to import into the Transport Fever 3 Map Editor. "
         "Each folder has the heightmap, biome masks, towns and industries, a `map.json` with the seed "
         "and the exact commands, and a README with the import steps. Made with `tools/package_map.py`.", "",
-        "| Map | Seed | Format | |", "|---|---|---|---|", *rows, ""]), encoding="utf-8")
+        "| Map | Seed | Format | |", "|---|---|---|---|", *rows, ""]), encoding="utf-8", newline="\n")
 
 
 def verify(path):
