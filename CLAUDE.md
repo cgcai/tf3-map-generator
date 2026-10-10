@@ -114,9 +114,9 @@ below hold for every theme.
   one end on every map.)
 - **No sculpted passes** (user, 2026-10-10, after the v54 s4 test: "reads
   too artificial"): graded pass valleys (filled floors, lowered cols) were
-  removed. Cols come from the evolution only, over a random structural
-  low in the uplift (a band of less uplift across the spine); no grade
-  is guaranteed.
+  removed. For now (user: "a natural looking map I have to plan
+  around") there are no passes of any kind: cols come from the evolution
+  only, and `isl_ridge_open` only decides whether there is a way round.
 - **Plains not dead flat** (same test): hills get the ria relief
   exaggeration; plains keep relief (piedmont fans, swells, knolls, beach
   ridges, dry channels) while staying buildable.
