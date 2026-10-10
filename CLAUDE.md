@@ -13,7 +13,10 @@ generator (`.gen.lua` + node tree) is explicitly **not** required.
   `.venv\Scripts\python.exe -m pip install -r requirements.txt`; optionally
   `-r requirements-gpu.txt` (CuPy; never in `requirements.txt`).
 - Generated outputs go in `out/` (git-ignored). Commit code, docs and small
-  preview JPEGs only, never heightmaps.
+  preview JPEGs only, never heightmaps - except finished maps the user asks
+  to keep, packaged with `tools/package_map.py` under `example/maps/<slug>/`
+  (heightmap, biome masks, towns/industries, `map.json` with seed, commands,
+  commit, versions and hashes, README with import steps).
 - Commit at meaningful milestones with clear messages.
 - Prefer wall-clock speed: run seeds in parallel (`tools/contact_sheet.py`) and
   hand independent work (research, self-contained modules) to subagents.
@@ -283,6 +286,12 @@ world scale*, so judge maps at their real size.
   creating the editor map. The log/PNG suggest "<nearest town> <type>".
 - `tools/extract_game_files.py`: the game's zipped Lua/JSON to
   `out/game_files/` for reading.
+- `tools/package_map.py --name NAME --seed S [--towns 20]` regenerates a
+  map from scratch with the committed code and packages it under
+  `example/maps/<slug>/`; `--verify example/maps/<slug>` regenerates and
+  compares hashes (same backend: GPU and CPU differ by < 0.1 m).
+- **Example maps**: `example/maps/chaoshan_coast` (seed 17, Very Large,
+  tropical; the v12 test set, user-approved 2026-10-09). No hand edits.
 
 Test set for the user: `tf3_terrain.py --seed 17 --out out/vl7/s17`, then
 `place_towns_industries.py --map out/vl7/s17 --towns 20`; copy `heightmap`,
