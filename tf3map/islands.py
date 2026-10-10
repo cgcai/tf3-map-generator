@@ -63,7 +63,7 @@ from . import xp
 from .coast import _shelter, open_diagonals, sea_from_contour, sea_geodesic
 from .common import PX_FINE, UPSAMPLE, log
 from .evolve import evolve
-from .kernels import diffuse, flow_routing, priority_flood
+from .kernels import diffuse, flow_routing, hand, priority_flood
 from .landforms import KARST_DEFAULTS, karst_islands
 from .noise import smoothstep, spectral_noise, white_noise
 from .render import colorize
@@ -411,6 +411,10 @@ def make_island_layout(nc, rng, dxc, P, water=0.57):
     steep = sig * d_sp > 0
     w = np.where(steep, P["isl_spine_w_steep"], P["isl_spine_w_broad"]) * Lb
     across = np.exp(-(d_sp / w) ** 2)
+    # (the hill country round the ridge keeps its old breadth: only the
+    # steep spine itself is narrower)
+    w_h = np.where(steep, P["isl_hills_w_steep"], P["isl_hills_w_broad"]) * Lb
+    across_h = np.exp(-(d_sp / w_h) ** 2)
     # ends: an open end drops to a lowland gap (the way round), a closed
     # one runs out to a headland; at least one is open
     if joined:
@@ -516,7 +520,7 @@ def make_island_layout(nc, rng, dxc, P, water=0.57):
           + 0.35 * spectral_noise(nc, gn, beta=2.5, lmax=2000 / dxc, lmin=600 / dxc, pad=1.3))
     ml = main_land & (plain < 0.5)
     q = float(np.quantile(hm[ml], P["isl_frac_low"])) if ml.any() else -9.0
-    core = smoothstep(0.3, 0.7, across * along)
+    core = smoothstep(0.3, 0.7, across_h * along)
     hill = (np.maximum(smoothstep(q - 0.3, q + 0.3, hm), core) * (1.0 - plain) * (1.0 - endlow)
             * (1.0 - 0.85 * pocket) * main_land)
     hill = np.maximum(hill, np.where(sat_land, 1.0 - 0.9 * sat_plain, 0.0))
@@ -524,8 +528,15 @@ def make_island_layout(nc, rng, dxc, P, water=0.57):
     # lowland: its alluvial fill stands higher (alluvial_fill)
     low = np.clip(1.0 - hill, 0.0, 1.0) * (main_land | sat_land) * (1.0 - smoothstep(0.15, 0.4, spine))
     hn = spectral_noise(nc, gu, beta=2.6, lmax=5000 / dxc, lmin=1500 / dxc, pad=1.3)
-    U = (P["isl_u_low"] + (P["isl_u_hill"] - P["isl_u_low"]) * hill * np.clip(1.0 + 0.35 * hn, 0.3, 2.0)
-         + P["isl_u_spine"] * spine ** 1.5 * main_land + sat_u)
+    # the hill uplift falls off away from the ridge line on the main island:
+    # foothills and rolling hill country towards the plains, not mountain
+    # flanks all the way to the coast
+    foot = np.where(main_land, P["isl_hill_far"] + (1.0 - P["isl_hill_far"])
+                    * np.exp(-(d_sp / (P["isl_hill_far_w"] * w_h)) ** 2), 1.0)
+    U = (P["isl_u_low"] + (P["isl_u_hill"] - P["isl_u_low"]) * hill * foot * np.clip(1.0 + 0.35 * hn, 0.3, 2.0)
+         + P["isl_u_spine"] * spine ** 1.5 * main_land + sat_u
+         # the foothills: a lower, broader uplift round the narrow spine
+         + P["isl_u_foothill"] * (across_h * along * saddle * (1.0 - 0.6 * pocket) * (1.0 - ew)) ** 1.5 * main_land)
     if plateau is not None:
         # the limestone block: uplifted more on one side (the tilt); the
         # evolution dissects it, the cliff is cut after the rise
@@ -549,6 +560,10 @@ def make_island_layout(nc, rng, dxc, P, water=0.57):
     mtn = np.clip(2.0 * spine - 0.8, 0.0, 1.0) * main_land       # the ridge's core
     kd = P["kd"] + (P["kd_mtn"] - P["kd"]) * mtn
     s_c = np.full(kd.shape, math.tan(math.radians(P["s_c_deg"])))
+    # rolling foothills: gentler threshold slopes away from the ridge
+    near_r = np.exp(-(d_sp / (P["isl_steep_w"] * w)) ** 2)
+    s_c = np.where(main_land, np.tan(np.radians(P["isl_far_s_c_deg"] + (P["s_c_deg"] - P["isl_far_s_c_deg"])
+                                                 * near_r)), s_c)
     # the islets' domes a little gentler (their raised, noisy flanks would
     # otherwise reach the slope cap and be planed into facets)
     s_c = np.where(sat_land & ~main_land, math.tan(math.radians(P["sat_s_c_deg"])), s_c)
@@ -1956,6 +1971,53 @@ def coral_cays(h, ocean, rng, P):
 
 # ---------------------------------------------------------------- the dividing ridge
 
+def _islet_apron(hw, mw, dw, labw, k, org, px, P, rng):
+    """A flat apron (a beach-ridge plain on the sheltered side, as the
+    layout gives the bigger islets) grown out from a narrow island (window
+    heights hw, its mask mw) over the shallowest nearby sea, clear of other
+    land and of the map edges: an irregular ellipse along the shore, ~2-3 m
+    high, with a beach down to the sea floor. Returns hw, mw."""
+    y0, x0, n = org
+    ny, nx = hw.shape
+    cy, cx = np.unravel_index(int(np.argmax(dw)), dw.shape)
+    other = (labw > 0) & (labw != k)
+    d_other = ndimage.distance_transform_edt(~other) * px if other.any() else np.full(hw.shape, 1e9)
+    Yi, Xi = np.mgrid[0:ny, 0:nx]
+    e_map = np.minimum(np.minimum(Yi + y0, n - 1 - (Yi + y0)), np.minimum(Xi + x0, n - 1 - (Xi + x0))) * px
+    best = None
+    for th in np.linspace(0, 2 * math.pi, 24, endpoint=False):
+        uy, ux = math.sin(th), math.cos(th)
+        # the shore along this direction, then the sea beyond it
+        r = np.arange(0.0, 900.0, px)
+        yy = np.clip(np.round(cy + uy * r / px).astype(int), 0, ny - 1)
+        xx = np.clip(np.round(cx + ux * r / px).astype(int), 0, nx - 1)
+        sea = ~mw[yy, xx] & (hw[yy, xx] < 0)
+        if not sea.any():
+            continue
+        i0 = int(np.argmax(sea))
+        seg = slice(i0, min(i0 + int(320.0 / px), r.size))
+        if (d_other[yy[seg], xx[seg]] < P["pad_apron_gap"]).any() or (e_map[yy[seg], xx[seg]] < P["isl_edge_keep"] + 250.0).any():
+            continue
+        depth = float(np.mean(hw[yy[seg], xx[seg]]))
+        if best is None or depth > best[0]:
+            best = (depth, th, yy[i0], xx[i0])
+    if best is None:
+        return hw, mw
+    _, th, sy, sx = best
+    uy, ux = math.sin(th), math.cos(th)
+    ay, ax = sy + uy * 70.0 / px, sx + ux * 70.0 / px
+    u = ((Yi - ay) * uy + (Xi - ax) * ux) * px            # across the shore (seawards)
+    v = (-(Yi - ay) * ux + (Xi - ax) * uy) * px           # along it
+    pn = spectral_noise(max(ny, nx), rng, beta=2.5, lmax=250 / px, lmin=40 / px)[:ny, :nx]
+    e = np.hypot(v / P["pad_apron_l"], u / P["pad_apron_w"]) + 0.1 * pn
+    z = np.where(e < 1.0, 1.0 + 2.0 * (1.0 - e * e), 1.0 - 25.0 * (e - 1.0))
+    ok = (d_other >= P["pad_apron_gap"]) & (e_map >= P["isl_edge_keep"] + 50.0)
+    hw = np.where(ok & (z > hw), z, hw)
+    lab2, _ = ndimage.label(hw >= 0, structure=np.ones((3, 3)))
+    mw = np.isin(lab2, np.unique(lab2[mw])) & (lab2 > 0)
+    return hw, mw
+
+
 def islet_pads(h, ocean, exclude, px, P, seed):
     """Every island other than the main one gets a site for a village or an
     industry: a compact, nearly flat terrace (a raised beach / marine bench)
@@ -1964,10 +2026,12 @@ def islet_pads(h, ocean, exclude, px, P, seed):
     ramp (<= pad_ramp) reach the shore: the bench is cut into the hillside
     behind it (a steep riser, like an old sea cliff) and filled up over low
     ground in front, tilted slightly seawards. It goes where the island is
-    already lowest and flattest; islands that already have such flat land
-    (mean slope within 150 m of a point <= pad_ok) keep it, those too small
-    for one are left. Returns the heights and the pads (centre in pixels,
-    radius, height, island area, built or natural)."""
+    already lowest and flattest and opens to the sea (a coastal bench, not
+    a scoop ringed by hills); islands that already have such flat land
+    (mean slope within 150 m of a point <= pad_ok) keep it; islands too
+    narrow for one (from pad_apron_area) first grow a flat apron over the
+    shallowest sea beside them (_islet_apron). Returns the heights and the
+    pads (centre in pixels, radius, height, island area, built or natural)."""
     out = h.copy()
     land = ~ocean
     lab, nl = ndimage.label(land, structure=np.ones((3, 3)))
@@ -1983,7 +2047,7 @@ def islet_pads(h, ocean, exclude, px, P, seed):
         area = sizes[i] * px * px
         if k == main or area < P["pad_min_area"]:
             continue
-        mg = 40
+        mg = 120
         y0, y1 = max(0, sl[0].start - mg), min(h.shape[0], sl[0].stop + mg)
         x0, x1 = max(0, sl[1].start - mg), min(h.shape[1], sl[1].stop + mg)
         mw = lab[y0:y1, x0:x1] == k
@@ -1991,62 +2055,110 @@ def islet_pads(h, ocean, exclude, px, P, seed):
             continue
         hw = out[y0:y1, x0:x1]
         dw = ndimage.distance_transform_edt(mw) * px
-        Rp = P["pad_r"]
-        shore = P["pad_shore"]
-        if dw.max() < Rp + shore:
-            # a narrow island: the bench nearer the water (down to a beach's
-            # width) before it gets smaller
-            shore = max(P["pad_shore_min"], min(shore, float(dw.max()) - P["pad_r_min"]))
-            Rp = min(Rp, float(dw.max()) - shore)
-            if Rp < P["pad_r_min"]:
-                continue
-        # on a 16 m grid: mean height, its spread and the mean slope round each candidate
-        hs, ms, ds = hw[::sub, ::sub], mw[::sub, ::sub], dw[::sub, ::sub]
-        gy, gx = np.gradient(hw, px)
-        sls = np.hypot(gx, gy)[::sub, ::sub]
-        del gy, gx
-        yy, xx = np.mgrid[-12:13, -12:13] * px * sub
-        disc150 = (np.hypot(yy, xx) <= 150.0).astype(np.float64)
-        kr = int(Rp / (px * sub))
-        yy, xx = np.mgrid[-kr:kr + 1, -kr:kr + 1] * px * sub
-        discR = (np.hypot(yy, xx) <= Rp).astype(np.float64)
-        msf = ms.astype(np.float64)
-        cnt = ndimage.convolve(msf, discR, mode="constant")
-        mean = ndimage.convolve(np.where(ms, hs, 0.0), discR, mode="constant") / np.maximum(cnt, 1.0)
-        mean2 = ndimage.convolve(np.where(ms, hs * hs, 0.0), discR, mode="constant") / np.maximum(cnt, 1.0)
-        sd = np.sqrt(np.maximum(mean2 - mean * mean, 0.0))
-        sl150 = ndimage.convolve(np.where(ms, sls, 0.0), disc150, mode="constant") / \
-            np.maximum(ndimage.convolve(msf, disc150, mode="constant"), 1.0)
-        # a natural flat counts if it is high enough for a quarry or the like
-        # (pad_z_min) where the island is high enough to have one
-        z_need = P["pad_z_min"] if float(hs[ms].max()) >= 3.0 * P["pad_z_min"] else 0.5
-        ok = ms & (ds >= 150.0 + shore) & (mean >= z_need)
-        if ok.any() and float(np.where(ok, sl150, np.inf).min()) <= P["pad_ok"]:
-            j = int(np.argmin(np.where(ok, sl150, np.inf)))
-            cy, cx = divmod(j, ms.shape[1])
-            pads.append(dict(y=(cy * sub + y0), x=(cx * sub + x0), r=150.0, z=float(hs[cy, cx]),
-                             km2=area / 1e6, built=False))
+        if area >= P["pad_apron_area"] and dw.max() < P["pad_r"] + P["pad_shore"] + 10.0:
+            # too narrow for a site: a lee-side apron (a raised beach plain)
+            # grows out over the shallowest sea next to it
+            hw, mw = _islet_apron(hw, mw, dw, lab[y0:y1, x0:x1], k, (y0, x0, h.shape[0]), px, P, rng)
+            out[y0:y1, x0:x1] = hw
+            dw = ndimage.distance_transform_edt(mw) * px
+        # (a site open to the sea; where the island has none, it first grows a
+        # flat apron on its lee side, and the site goes there)
+        skip, apron_done = False, False
+        for attempt in range(2):
+            Rp = P["pad_r"]
+            shore = P["pad_shore"]
+            if apron_done:
+                # (on the apron: a bench near the beach)
+                Rp, shore = P["pad_r_min"] + 20.0, P["pad_shore_min"]
+            if dw.max() < Rp + shore:
+                # a narrow island: the bench nearer the water (down to a beach's
+                # width) before it gets smaller
+                shore = max(P["pad_shore_min"], min(shore, float(dw.max()) - P["pad_r_min"]))
+                Rp = min(Rp, float(dw.max()) - shore)
+                if Rp < P["pad_r_min"]:
+                    skip = True
+                    break
+            # on a 16 m grid: mean height, its spread and the mean slope round each candidate
+            hs, ms, ds = hw[::sub, ::sub], mw[::sub, ::sub], dw[::sub, ::sub]
+            gy, gx = np.gradient(hw, px)
+            sls = np.hypot(gx, gy)[::sub, ::sub]
+            del gy, gx
+            yy, xx = np.mgrid[-12:13, -12:13] * px * sub
+            disc150 = (np.hypot(yy, xx) <= 150.0).astype(np.float64)
+            kr = int(Rp / (px * sub))
+            yy, xx = np.mgrid[-kr:kr + 1, -kr:kr + 1] * px * sub
+            discR = (np.hypot(yy, xx) <= Rp).astype(np.float64)
+            msf = ms.astype(np.float64)
+            cnt = ndimage.convolve(msf, discR, mode="constant")
+            mean = ndimage.convolve(np.where(ms, hs, 0.0), discR, mode="constant") / np.maximum(cnt, 1.0)
+            mean2 = ndimage.convolve(np.where(ms, hs * hs, 0.0), discR, mode="constant") / np.maximum(cnt, 1.0)
+            sd = np.sqrt(np.maximum(mean2 - mean * mean, 0.0))
+            sl150 = ndimage.convolve(np.where(ms, sls, 0.0), disc150, mode="constant") / \
+                np.maximum(ndimage.convolve(msf, disc150, mode="constant"), 1.0)
+            # a natural flat counts if it is high enough for a quarry or the like
+            # (pad_z_min) where the island is high enough to have one
+            z_need = P["pad_z_min"] if float(hs[ms].max()) >= 3.0 * P["pad_z_min"] else 0.5
+            ok = ms & (ds >= 150.0 + shore) & (mean >= z_need)
+            if ok.any() and float(np.where(ok, sl150, np.inf).min()) <= P["pad_ok"]:
+                j = int(np.argmin(np.where(ok, sl150, np.inf)))
+                cy, cx = divmod(j, ms.shape[1])
+                pads.append(dict(y=(cy * sub + y0), x=(cx * sub + x0), r=150.0, z=float(hs[cy, cx]),
+                                 km2=area / 1e6, built=False))
+                skip = True
+                break
+            ok = ms & (ds >= Rp + shore)
+            if not ok.any():
+                # (the 16 m grid misses the island's widest point by a little)
+                Rp = min(Rp, float(ds[ms].max()) - shore)
+                ok = ms & (ds >= Rp + shore - 1e-6)
+                if Rp < P["pad_r_min"] or not ok.any():
+                    skip = True
+                    break
+            # (no knob or hill spur reaching into the bench: it would be cut into
+            # a crater-like riser)
+            kr2 = int((Rp + 100.0) / (px * sub))
+            yy2, xx2 = np.mgrid[-kr2:kr2 + 1, -kr2:kr2 + 1]
+            knob = ndimage.maximum_filter(np.where(ms, hs, 0.0), footprint=np.hypot(yy2, xx2) <= kr2) - mean
+            # (nor a hollow ringed by hills: the bench would read as a crater
+            # floor; it must open towards the sea): the ring round it no higher
+            # on average than the bench
+            kr3 = int((Rp + 220.0) / (px * sub))
+            yy3, xx3 = np.mgrid[-kr3:kr3 + 1, -kr3:kr3 + 1]
+            ring = ((np.hypot(yy3, xx3) <= kr3) & (np.hypot(yy3, xx3) > kr + 2)).astype(np.float64)
+            ring_mean = ndimage.convolve(np.where(ms, hs, 0.0), ring, mode="constant") / ring.sum()
+            # (and open to the sea: a bench on the coast, not a scoop in the
+            # island's middle) - the sea's share of the ring
+            sea_ring = ndimage.convolve((~ms).astype(np.float64), ring, mode="constant", cval=1.0) / ring.sum()
+            cost = (sd + 0.05 * mean + 20.0 * sl150 + 0.4 * knob + 2.0 * np.maximum(ring_mean - mean, 0.0)
+                    + 0.3 * np.maximum(z_need - mean, 0.0) + 80.0 * np.maximum(0.25 - sea_ring, 0.0))
+            # (open: from the bench, low ground leads down to the water in a
+            # good share of directions - a bowl ringed by hills has none)
+            ang = np.linspace(0.0, 2 * math.pi, 24, endpoint=False)
+            rr = np.arange(1.0, 600.0 / (px * sub))
+            ry = np.outer(np.sin(ang), rr)
+            rx = np.outer(np.cos(ang), rr)
+            hi_frac = np.ones(ms.shape)
+            for cy_, cx_ in zip(*np.nonzero(ok)):
+                yy_ = np.clip(np.round(cy_ + ry).astype(int), 0, ms.shape[0] - 1)
+                xx_ = np.clip(np.round(cx_ + rx).astype(int), 0, ms.shape[1] - 1)
+                wet = ~ms[yy_, xx_]
+                high = ms[yy_, xx_] & (hs[yy_, xx_] > mean[cy_, cx_] + 8.0)
+                first_wet = np.where(wet.any(axis=1), wet.argmax(axis=1), rr.size)
+                first_high = np.where(high.any(axis=1), high.argmax(axis=1), rr.size)
+                hi_frac[cy_, cx_] = 1.0 - float(np.mean(first_wet < first_high))
+            ok_open = ok & (sea_ring >= P["pad_open"]) & (hi_frac <= P["pad_ring_hi"])
+            if not ok_open.any() and apron_done:
+                ok_open = ok & (sea_ring >= P["pad_open"])
+            if ok_open.any():
+                ok = ok_open
+            if ok_open.any() or apron_done or area < P["pad_apron_area"]:
+                break
+            hw, mw = _islet_apron(hw, mw, dw, lab[y0:y1, x0:x1], k, (y0, x0, h.shape[0]), px, P, rng)
+            out[y0:y1, x0:x1] = hw
+            dw = ndimage.distance_transform_edt(mw) * px
+            apron_done = True
+        if skip:
             continue
-        ok = ms & (ds >= Rp + shore)
-        if not ok.any():
-            continue
-        # (no knob or hill spur reaching into the bench: it would be cut into
-        # a crater-like riser)
-        kr2 = int((Rp + 100.0) / (px * sub))
-        yy2, xx2 = np.mgrid[-kr2:kr2 + 1, -kr2:kr2 + 1]
-        knob = ndimage.maximum_filter(np.where(ms, hs, 0.0), footprint=np.hypot(yy2, xx2) <= kr2) - mean
-        # (nor a hollow ringed by hills: the bench would read as a crater
-        # floor; it must open towards the sea): the ring round it no higher
-        # on average than the bench
-        kr3 = int((Rp + 220.0) / (px * sub))
-        yy3, xx3 = np.mgrid[-kr3:kr3 + 1, -kr3:kr3 + 1]
-        ring = ((np.hypot(yy3, xx3) <= kr3) & (np.hypot(yy3, xx3) > kr + 2)).astype(np.float64)
-        ring_mean = ndimage.convolve(np.where(ms, hs, 0.0), ring, mode="constant") / ring.sum()
-        # (and open to the sea: a bench on the coast, not a scoop in the
-        # island's middle) - the sea's share of the ring
-        sea_ring = ndimage.convolve((~ms).astype(np.float64), ring, mode="constant", cval=1.0) / ring.sum()
-        cost = (sd + 0.05 * mean + 20.0 * sl150 + 0.4 * knob + 2.0 * np.maximum(ring_mean - mean, 0.0)
-                + 0.3 * np.maximum(z_need - mean, 0.0) + 80.0 * np.maximum(0.25 - sea_ring, 0.0))
         j = int(np.argmin(np.where(ok, cost, np.inf)))
         cy, cx = divmod(j, ms.shape[1])
         cy, cx = cy * sub, cx * sub
@@ -2244,10 +2356,10 @@ def alluvial_fill(hc, ocean_c, zones, dxc, P, seed, boost=None):
     # the plain's own relief (no featureless sheet): a piedmont rising
     # 1-3 % in the first few hundred metres from the hill foot (coalesced
     # fans), and broad swells
-    sw = spectral_noise(nc, rng, beta=2.8, lmax=1600 / dxc, lmin=500 / dxc, pad=1.3)
+    sw = spectral_noise(nc, rng, beta=2.8, lmax=2500 / dxc, lmin=900 / dxc, pad=1.3)
     sw /= float(sw.std()) + 1e-9
-    fill = (fill + P["piedmont_h"] * np.exp(-d_h / P["piedmont_l"]) * smoothstep(0.0, 300.0, d)
-            + P["plain_swell_c"] * sw * smoothstep(150.0, 600.0, d))
+    fill = (fill + P["piedmont_h"] * np.exp(-d_h / P["piedmont_l"]) * smoothstep(100.0, 700.0, d)
+            + P["plain_swell_c"] * sw * smoothstep(150.0, 800.0, d))
     # alluvial fans where valleys open onto the plain
     fill = fill + _fans(hc, ocean_c, fill, dxc, P)
     ex = hc - fill
@@ -2262,18 +2374,23 @@ def alluvial_fill(hc, ocean_c, zones, dxc, P, seed, boost=None):
     # a few low knolls (inselbergs) stand out of the broad plains
     out = np.maximum(out, _knolls(out, ex < 0.0, d, d_h, zones, dxc, P, seed))
     out = np.where(land, out, hc)
+    # the islets: plains only as aprons along their shores; a hollow inside
+    # one (ringed by its hills) is not filled into a flat oval
+    sat_in = zones["sat_land"] & ~zones["main_land"] & land & (d > P["sat_fill_d"])
+    out = np.where(sat_in, hc, out)
     # closed hollows (a basin behind a narrow outlet) fill with a gentle
     # slope towards their outlet, never as a dead-flat pond
     # (in the hills a hollow is left for the 4 m stage, which fills it as a
     # valley head rising from its outlet, not as a flat disc)
     of, _, _ = priority_flood(np.ascontiguousarray(out).ravel(), ocean_c.ravel(), nc, nc, P["fill_pond_grad"] * dxc)
-    out = np.where(land & (s < 0.5), of.reshape(out.shape), out)
+    out = np.where(land & (s < 0.5) & ~sat_in, of.reshape(out.shape), out)
     # shallow dry channels across the plain, from the valley mouths to the
-    # sea: 1-2 m deep, shallowing out to the beach (never below the sea, no
+    # sea: broad swales ~1 m deep, shallowing out to the beach (never below the sea, no
     # closed hollow: the bed keeps falling seawards)
     out = _plain_channels(out, ocean_c, land & (s < 0.5), d, dxc, P)
     # knolls get gullies like any hill; the plain itself none
     w = np.where(land, np.where(out > fill + 2.0, np.minimum(1.0 - s, 0.3), 1.0 - s), 0.0)
+    w = np.where(sat_in, 0.0, w)
     return out, w
 
 
@@ -2291,9 +2408,9 @@ def _bed_fall(o, rcv, order, mask):
 def _plain_channels(h, ocean_c, plain, d_sea, dxc, P):
     """Carve shallow dry stream channels into the plain where the drainage
     crossing it gathers at least plain_ch_a (m^2): depth plain_ch_d0 +
-    plain_ch_dk sqrt(A km^2) (at most plain_ch_d_max), a rounded cross-
-    section ~2 cells wide, fading out over the last few hundred metres to
-    the shore, its bed made to fall all the way to the sea."""
+    plain_ch_dk sqrt(A km^2) (at most plain_ch_d_max), a broad swale with
+    gentle banks, fading out over the last few hundred metres to the shore,
+    its bed made to fall all the way to the sea."""
     ny, nx = h.shape
     hf, order, _ = priority_flood(h.ravel(), ocean_c.ravel(), ny, nx, 1e-4)
     rcv, _, A = flow_routing(hf, ocean_c.ravel(), order, ny, nx, dxc)
@@ -2303,8 +2420,9 @@ def _plain_channels(h, ocean_c, plain, d_sea, dxc, P):
         return h
     dep = np.minimum(P["plain_ch_d0"] + P["plain_ch_dk"] * np.sqrt(A / 1e6), P["plain_ch_d_max"])
     dep = np.where(ch, dep * smoothstep(60.0, 450.0, d_sea), 0.0)
-    # a rounded channel: the depth spread over ~2 cells, never deeper than its line
-    cut = np.minimum(ndimage.gaussian_filter(dep, 0.8) * 2.2, ndimage.maximum_filter(dep, 3))
+    # a broad, shallow swale (40-80 m wide, banks of a few per cent), never
+    # deeper than its line
+    cut = np.minimum(ndimage.gaussian_filter(dep, 2.2) * 5.5, ndimage.maximum_filter(dep, 9))
     out = np.where(plain, h - cut, h)
     # the bed falls all the way to the sea (downstream order: a cell is no
     # higher than allowed by its receiver ... processed from the sea up)
@@ -2388,11 +2506,17 @@ def _knolls(h, plain, d_sea, d_hill, zones, dxc, P, seed):
     if n == 0 or cells.size == 0:
         return out
     placed = []
-    for c in rng.choice(cells, size=min(n * 3, cells.size), replace=False):
+    # in a few clusters (a hill group standing out of the plain), so the
+    # plains keep broad flats between them
+    ncl = max(1, int(round(n / P["knoll_cluster"])))
+    centres = [divmod(int(c), nx) for c in rng.choice(cells, size=min(ncl, cells.size), replace=False)]
+    for c in rng.choice(cells, size=min(n * 12, cells.size), replace=False):
         if len(placed) >= n:
             break
         y, x = divmod(int(c), nx)
-        if any(math.hypot(y - py, x - px_) * dxc < 900.0 for py, px_ in placed):
+        if min(math.hypot(y - cy_, x - cx_) for cy_, cx_ in centres) * dxc > P["knoll_cluster_r"]:
+            continue
+        if any(math.hypot(y - py, x - px_) * dxc < 450.0 for py, px_ in placed):
             continue
         placed.append((y, x))
         Hk = rng.uniform(P["knoll_h_min"], P["knoll_h_max"])
@@ -2669,6 +2793,22 @@ def ensure_route_round(hc0, ocean_c, zones, dxc, P, seed, w):
     return hc, w, P["round_terraces"], ocean_c
 
 
+def _raise_relief_zoned(hc, order, rcv, A, zones, keep, P):
+    """The relief raise (pipeline.raise_relief: height above the drainage
+    network times k), with k varying across the ridge: relief_k_mtn on its
+    core (zone mtn), relief_k_near on its flanks, relief_k_hill out in the
+    hill country (lower: a belt of rolling foothills between the ridge and
+    the plains). Valley floors, plains and `keep` stay."""
+    hd = hand(hc.ravel(), order, rcv, A.ravel(), P["relief_a_ch"]).reshape(hc.shape)
+    near = smoothstep(P["relief_near_lo"], P["relief_near_hi"], zones["spine"])
+    k_out = P["relief_k_hill"] + (P["relief_k_near"] - P["relief_k_hill"]) * near
+    kk = k_out + (P["relief_k_mtn"] - k_out) * zones["mtn"]
+    kk = np.where(keep, 1.0, kk)
+    hc = hc + (kk - 1.0) * np.maximum(hd, 0.0)
+    log(f"relief raised above the drainage: max {hc.max():.0f} m")
+    return hc
+
+
 def ensure_ridge(hc, ocean_c, zones, P, dxc):
     """Keep the dividing ridge a barrier of moderate height: along its span
     (between the open ends' drops) every 100 m cross-section of the crest
@@ -2926,7 +3066,7 @@ def generate(args, P, theme):
                                P["dt"], P["a_c"], pinned=held, label="after the rise",
                                flow_random=P["flow_random"], seed=seed)
     hc[ocean_c] = np.minimum(bathy, -0.5)
-    hc = raise_relief(hc, order, rcv, A, zones["mtn"], ocean_c | held, P)
+    hc = _raise_relief_zoned(hc, order, rcv, A, zones, ocean_c | held, P)
     # the islets' domes: less raised (their flanks otherwise reach the slope
     # cap and are planed into facets)
     sat = zones["sat_land"] & ~zones["main_land"] & ~ocean_c
@@ -3002,6 +3142,11 @@ def generate(args, P, theme):
                                                   w_det, w_rid, P["k_fine"] / P["k"], disp)
     del disp
     tab_f = resample(n, [(plat_info["table"], 1)])[0] if plat_info else None
+    # the 4 m gullies cut less in the foothills away from the spine (rolling
+    # hill country: fewer steep gully walls)
+    near_s, = resample(n, [(np.where(zones["main_land"], smoothstep(0.03, 0.35, zones["spine"]), 1.0), 1)])
+    Kf = Kf * (P["foot_k_fine"] + (1.0 - P["foot_k_fine"]) * near_s)
+    del near_s
     del w_det, w_rid
     vfoot = np.zeros((n, n), bool)
     vinfo = None
@@ -3047,6 +3192,7 @@ def generate(args, P, theme):
     if tab_f is not None:
         excl |= tab_f > 0.5                            # the plateau's top is its site
     h, pads = islet_pads(h, ocean, excl, PX_FINE, P, seed)
+    ocean = ocean & (h < 0)                         # (aprons grown for narrow islands' sites)
     if plat_info:
         sy4, sx4 = plat_info["site"][0] * UPSAMPLE, plat_info["site"][1] * UPSAMPLE
         lab_p, _ = ndimage.label(~ocean[::4, ::4], structure=np.ones((3, 3)))
