@@ -4459,8 +4459,9 @@ def main():
     for g in T.keep_masses({int(T.mass_lab[s["ij"]]) for s in picker.chosen}):
         log(f"  {g['kind']} landmass {g['km2']:.1f} km^2 got no town: island land (ship-served sites)")
     towns, names = make_towns(T, picker.chosen, rng)
-    log(f"towns: {n_geo} at geographic sites + {len(towns) - n_geo} small towns on land still free (gap fill); "
-        f"{nn_stats(towns)}  [{time.time() - T0:.1f} s]")
+    log(f"towns: {n_geo} at geographic sites + {len(towns) - n_geo} "
+        + ("upland villages (valley heads, shelves; >= 2.5 km from towns)" if T.theme == "islands"
+           else "small towns on land still free (gap fill)") + f"; {nn_stats(towns)}  [{time.time() - T0:.1f} s]")
     home = specialise(T, R, towns) if interact else None
     if mode == "demand":
         need_count = demand_needs(T, towns, rng, args.economy, home)
