@@ -41,6 +41,16 @@ PARAMS = {
     "max_slope_deg": 55.0, # nothing steeper anywhere: the game projects terrain textures from above,
                            # so steep faces stretch (1/cos: 1.7x at 55 deg, 4x at 76 deg) ...
     "karst_max_slope_deg": 70.0,  # ... except karst towers (2/3 of the way back to the v9 walls)
+    "face_cap": 0,         # 1: slope_cap also holds max_slope_deg on every triangle face (both diagonals
+                           #    of each 2x2 cell); 0: per-direction clamp only, faces up to ~64 deg (v10-v12)
+    # crest rounding (pipeline.round_crests; off while crest_round_k = 0): convex crests are lowered
+    # towards a Gaussian-smoothed surface, rounding knife-edge ridges and pyramid peaks
+    "crest_round_k": 0.0,  # share of the convexity removed per iteration (0 = off; ~0.5-0.8)
+    "crest_round_m": 30.0, # smoothing scale (m, Gaussian sigma): ~ the radius of the rounded crest
+    "crest_round_iter": 3, # iterations (rounding deepens and widens with each)
+    "crest_round_min": 1.0,    # convexity (m above the smoothed surface) left alone: low knolls, swells
+    "crest_round_h0": 5.0,     # no rounding below this height (m) ...
+    "crest_round_h1": 30.0,    # ... full from this height
     "plain_grad": 1.5e-3,  # initial slope of the coastal plain (m/m)
     # landscape evolution
     "k": 2.0e-5,           # stream-power erodibility (1/yr for m = 0.5)
@@ -48,6 +58,9 @@ PARAMS = {
     "kd_mtn": 0.008,       # ... and in the mountains
     "G": 0.6,              # deposition coefficient (0 = detachment-limited)
     "a_c": 0.0,            # channel-head drainage area (m^2); 0 = none
+    "flow_random": 0.0,    # 0: D8 receivers in the coarse evolution (v3-v12); p > 0: each step draws every
+                           #    cell's receiver among its downslope neighbours with probability ~ slope^p
+                           #    (1: unbiased directions), so trunk valleys no longer lock onto grid rows
     "s_c_deg": 33.0,       # threshold hillslope angle
     "dt": 3.0e4,
     "steps": 120,

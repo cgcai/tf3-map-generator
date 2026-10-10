@@ -1,18 +1,26 @@
 """Landscape evolution on the coarse grid."""
 import math
+import zlib
 
 import numpy as np
 
 from .common import log
-from .kernels import priority_flood, flow_routing, erode_deposit, diffuse, slope_limit
+from .kernels import priority_flood, flow_routing, flow_routing_random, erode_deposit, diffuse, slope_limit
 
 
-def evolve(h, ocean, U, K, kd, G, s_c, dxc, steps, dt, a_c, pinned=None, floor=None, label="evolution"):
+def evolve(h, ocean, U, K, kd, G, s_c, dxc, steps, dt, a_c, pinned=None, floor=None, label="evolution",
+           flow_random=0.0, seed=0):
     """Landscape evolution on the coarse grid. Per step: priority-flood +
     D8 routing, implicit stream power with deposition, hillslope diffusion,
     then the threshold-slope limit. `pinned` cells (graded river corridors)
     keep their height like the sea does. With `floor`, no cell is cut below
-    it (bounds how deep the 4 m gullies may get)."""
+    it (bounds how deep the 4 m gullies may get).
+
+    flow_random (param "flow_random") > 0: instead of D8, every step draws
+    each cell's receiver among its downslope neighbours with probability
+    ~ slope^flow_random (seeded by `seed`, the step and `label`), so trunk
+    valleys stop locking onto grid rows and diagonals. The routing returned
+    for the callers (raise_relief, ...) is still D8 of the last step."""
     nc = ocean.shape[0]
     fixed = ocean.copy() if pinned is None else (ocean | pinned)
     fxf = fixed.ravel().copy()
@@ -28,10 +36,17 @@ def evolve(h, ocean, U, K, kd, G, s_c, dxc, steps, dt, a_c, pinned=None, floor=N
     # without deposition the implicit solve is exact in one pass; the
     # sediment-flux iterations only matter when G > 0
     n_iter = 3 if Gf.any() else 1
+    salt = zlib.crc32(label.encode()) if flow_random > 0 else 0
     for s in range(steps):
         hf, order, no = priority_flood(h.ravel(), ocf, nc, nc, 1e-4)
         assert no == nc * nc, "unreachable cells"
-        rcv, dr, A = flow_routing(hf, ocf, order, nc, nc, dxc)
+        if flow_random > 0:
+            if s == steps - 1:
+                out = flow_routing(hf, ocf, order, nc, nc, dxc)
+            step_seed = (int(seed) * 1000003 + s * 7919 + salt) & 0x7FFFFFFF
+            rcv, dr, A = flow_routing_random(hf, ocf, order, nc, nc, dxc, float(flow_random), step_seed)
+        else:
+            rcv, dr, A = flow_routing(hf, ocf, order, nc, nc, dxc)
         erode_deposit(hf, fxf, order, rcv, dr, A, Kf, Uf, Gf, dt, 0.5, a_c, dxc * dxc, n_iter)
         hn = hf.reshape(nc, nc)
         diffuse(hn, fixed, coef, nsub)
@@ -41,4 +56,6 @@ def evolve(h, ocean, U, K, kd, G, s_c, dxc, steps, dt, a_c, pinned=None, floor=N
         h = hn
         if s % 20 == 0 or s == steps - 1:
             log(f"  {label} step {s + 1}/{steps}: max {h.max():.0f}, mean land {h[~ocean].mean():.1f}")
+    if flow_random > 0:
+        rcv, _, A = out
     return h, A.reshape(nc, nc), rcv, order

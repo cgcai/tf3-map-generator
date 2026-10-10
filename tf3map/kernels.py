@@ -139,6 +139,58 @@ def flow_routing(hf, ocean, order, ny, nx, dx):
     return rcv, dr, A
 
 @njit(cache=True)
+def flow_routing_random(hf, ocean, order, ny, nx, dx, p, seed):
+    """As flow_routing, but each cell's receiver is drawn among its downslope
+    neighbours with probability ~ slope^p (numba's RNG, seeded). With p = 1
+    the expected step on a plane points along its gradient (within ~0.5 deg
+    for any direction), while D8 snaps it to the nearest of 8 directions;
+    redrawn every evolution step, channels average out the grid preference.
+    Any downslope neighbour comes before the cell in `order`
+    (priority_flood pops cells by non-decreasing filled height), so the
+    implicit erosion solve stays valid."""
+    np.random.seed(seed)
+    N = ny * nx
+    rcv = np.arange(N)
+    dr = np.full(N, dx)
+    w = np.empty(8)
+    for c in range(N):
+        if ocean[c]:
+            dr[c] = 1.0
+            continue
+        y = c // nx
+        x = c - y * nx
+        tot = 0.0
+        for k in range(8):
+            w[k] = 0.0
+            yy = y + DY[k]
+            xx = x + DX[k]
+            if yy < 0 or yy >= ny or xx < 0 or xx >= nx:
+                continue
+            s = (hf[c] - hf[yy * nx + xx]) / DD[k]
+            if s > 0.0:
+                w[k] = s if p == 1.0 else s ** p
+                tot += w[k]
+        if tot <= 0.0:
+            continue
+        u = np.random.random() * tot
+        kk = -1
+        for k in range(8):
+            if w[k] > 0.0:
+                kk = k
+                u -= w[k]
+                if u < 0.0:
+                    break
+        rcv[c] = (y + DY[kk]) * nx + x + DX[kk]
+        dr[c] = DD[kk] * dx
+    A = np.full(N, dx * dx)
+    for j in range(N - 1, -1, -1):
+        c = order[j]
+        r = rcv[c]
+        if r != c:
+            A[r] += A[c]
+    return rcv, dr, A
+
+@njit(cache=True)
 def erode_deposit(h, fixed, order, rcv, dr, A, K, U, G, dt, m, a_c, cell_area, n_iter):
     """Implicit stream-power incision (n = 1) with sediment deposition, the
     'xi-q' model of Yuan et al. (2019):
@@ -229,6 +281,79 @@ def slope_limit(h, fixed, s_c, dx):
                         if v < best:
                             best = v
                 h[y, x] = best
+
+@njit(cache=True, parallel=True)
+def face_edge_bounds(h, s_cap, dx):
+    """Per-edge height-step bounds that hold every triangle face at most
+    s_cap steep. A 2x2 cell's four right triangles (both diagonals) have
+    the gradients (x step, y step) for each of its two x-edges and two
+    y-edges, so the faces are capped iff max|x step|^2 + max|y step|^2 <=
+    C^2 (C = cap * dx, the smallest cap at the cell's corners). Each cell
+    splits C^2 between its x- and y-edges: in proportion to its current
+    steps if it is too steep, else its current steps plus half the slack
+    each. Returns Lx (ny, nx - 1) for x-edges, Ly (ny - 1, nx) for y-edges
+    (the smaller bound of the two cells sharing an edge)."""
+    ny, nx = h.shape
+    qx = np.empty((ny - 1, nx - 1))
+    qy = np.empty((ny - 1, nx - 1))
+    for y in prange(ny - 1):
+        for x in range(nx - 1):
+            s = min(min(s_cap[y, x], s_cap[y, x + 1]), min(s_cap[y + 1, x], s_cap[y + 1, x + 1]))
+            C2 = (s * dx) ** 2
+            X = max(abs(h[y, x + 1] - h[y, x]), abs(h[y + 1, x + 1] - h[y + 1, x]))
+            Y = max(abs(h[y + 1, x] - h[y, x]), abs(h[y + 1, x + 1] - h[y, x + 1]))
+            g2 = X * X + Y * Y
+            if g2 > C2:
+                f = math.sqrt(C2 / g2)
+                qx[y, x] = X * f
+                qy[y, x] = Y * f
+            else:
+                sl = 0.5 * (C2 - g2)
+                qx[y, x] = math.sqrt(X * X + sl)
+                qy[y, x] = math.sqrt(Y * Y + sl)
+    Lx = np.empty((ny, nx - 1))
+    Ly = np.empty((ny - 1, nx))
+    for y in prange(ny):
+        for x in range(nx - 1):
+            v = qx[y - 1, x] if y > 0 else np.inf
+            if y < ny - 1 and qx[y, x] < v:
+                v = qx[y, x]
+            Lx[y, x] = v
+    for y in prange(ny - 1):
+        for x in range(nx):
+            v = qy[y, x - 1] if x > 0 else np.inf
+            if x < nx - 1 and qy[y, x] < v:
+                v = qy[y, x]
+            Ly[y, x] = v
+    return Lx, Ly
+
+@njit(cache=True)
+def edge_clamp_sweep(h, Lx, Ly, order):
+    """One fast-sweeping pass of h(v) <= h(u) + L(u, v) over the 4-neighbour
+    edges (bounds from face_edge_bounds), in one of 4 raster orders; only
+    lowers. Repeated over the 4 orders it converges to the largest surface
+    below h within the bounds (unique: the bounds are fixed, so the
+    shortest-path structure holds). Returns the number of cells lowered."""
+    ny, nx = h.shape
+    n = 0
+    for yi in range(ny):
+        y = yi if order < 2 else ny - 1 - yi
+        for xi in range(nx):
+            x = xi if order % 2 == 0 else nx - 1 - xi
+            v = h[y, x]
+            b = v
+            if x > 0:
+                b = min(b, h[y, x - 1] + Lx[y, x - 1])
+            if x < nx - 1:
+                b = min(b, h[y, x + 1] + Lx[y, x])
+            if y > 0:
+                b = min(b, h[y - 1, x] + Ly[y - 1, x])
+            if y < ny - 1:
+                b = min(b, h[y + 1, x] + Ly[y, x])
+            if b < v:
+                h[y, x] = b
+                n += 1
+    return n
 
 @njit(cache=True, parallel=True)
 def diffuse(h2, fixed2, coef, nsub):

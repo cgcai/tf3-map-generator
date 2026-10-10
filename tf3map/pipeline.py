@@ -2,9 +2,15 @@
 floors -> upsampling and fine erosion -> water -> export.
 
 The stages every theme can share are functions here (upsample, resample,
-raise_relief, valley_floors, fine_incision, land_floor, finish_water,
-slope_cap, export); `generate_ria_coast` is the South China ria coast
-theme (tf3map/themes/ria_coast.py) built from them."""
+raise_relief, valley_floors, round_crests, fine_incision, land_floor,
+finish_water, slope_cap, export); `generate_ria_coast` is the South China
+ria coast theme (tf3map/themes/ria_coast.py) built from them.
+
+Opt-in options (params.py; the defaults keep the v12 output): flow_random
+(stochastic receivers in the coarse evolution: pass
+flow_random=P["flow_random"], seed=... to evolve), crest_round_k (rounded
+crests: call round_crests before fine_incision), face_cap (slope_cap holds
+the cap on every triangle face)."""
 import json
 import math
 import os
@@ -17,7 +23,8 @@ from . import xp
 from .climates import get_climate
 from .common import PX_FINE, UPSAMPLE, log
 from .evolve import evolve
-from .kernels import priority_flood, flow_routing, valley_fill, diffuse, hydraulic, slope_limit, hand
+from .kernels import (priority_flood, flow_routing, valley_fill, diffuse, hydraulic, slope_limit, hand,
+                      face_edge_bounds, edge_clamp_sweep)
 from .landforms import danxia, karst_islands, tower_karst
 from .layout import make_layout
 from .noise import white_noise, shape_noise, smoothstep, brush, spectral_noise
@@ -205,18 +212,76 @@ def fine_incision(h, ocean, fpw, Kf, slope_s, plat_f, P, args):
     return h
 
 
+@xp.stage
+def round_crests(h, ocean, P, keep=None, px=PX_FINE):
+    """Rounded crests (deep tropical weathering) instead of pyramid peaks
+    and knife-edge spurs: crest_round_iter times, wherever the surface
+    (lightly smoothed, sigma/4, so detail noise and gullies do not count)
+    stands more than crest_round_min above a Gaussian-smoothed copy (sigma
+    crest_round_m), it is lowered by crest_round_k of that excess. Only
+    convex ground is lowered, in proportion to its convexity: valleys,
+    planar slopes and flats are untouched, and nothing is raised; a pyramid
+    peak loses ~k * 1.25 * slope * sigma per iteration, a knife edge ~0.8x
+    that. The lowering is a smooth field, so the surface texture survives.
+    Off below crest_round_h0, full from crest_round_h1 (m), and in `keep`
+    (bool, e.g. cliffs and craters that must stay sharp; faded over ~2
+    sigma outside it). Grid-agnostic: px is the cell size (m), so it also
+    works on the 16 m grid. A no-op (h returned as is) while crest_round_k
+    is 0.
+
+    Where: on the 4 m surface after upsampling and sea_from_contour, before
+    fine_incision, so the gullies then cut into the rounded hills and keep
+    their crisp interfluves (rounding after the incision blurs them).
+    Returns float64 host heights."""
+    k = float(P["crest_round_k"])
+    if k <= 0.0 or P["crest_round_iter"] <= 0:
+        return h
+    X = xp.np
+    hd = xp.dev(h).astype(X.float64)
+    sig = P["crest_round_m"] / px
+    t = X.clip((hd - P["crest_round_h0"]) / (P["crest_round_h1"] - P["crest_round_h0"]), 0.0, 1.0)
+    w = X.where(xp.dev(ocean), 0.0, t * t * (3.0 - 2.0 * t))
+    if keep is not None:
+        w *= 1.0 - X.clip(2.0 * xp.gaussian_filter(xp.dev(keep).astype(X.float32), sig), 0.0, 1.0)
+    for _ in range(int(P["crest_round_iter"])):
+        conv = xp.gaussian_filter(hd, sig / 4.0) - xp.gaussian_filter(hd, sig)
+        hd -= k * w * X.maximum(conv - P["crest_round_min"], 0.0)
+    return xp.host(hd)
+
+
 def slope_cap(h, ocean, steep, P):
     """No face steeper than max_slope_deg (the game's terrain textures are
     projected from above and stretch on steep faces): cliff tops and tower
     shoulders are trimmed, never raised. Inside `steep` (bool, already
     dilated, or None) the cap is karst_max_slope_deg instead: the look of
     tower karst is worth some stretch. Then water cut off from the sea is
-    filled. h may be modified in place; returns float64 host heights."""
+    filled. h may be modified in place; returns float64 host heights.
+
+    The 16-direction chamfer bounds the slope along each grid direction, so
+    a corner rising at the cap in x and y at once still makes a face up to
+    ~64 deg (55 deg cap). With face_cap = 1 every triangle face of every
+    2x2 cell, either diagonal, is held to the cap: after the chamfer, each
+    cell's budget is split into bounds on its x and y steps
+    (face_edge_bounds) and the surface lowered to the largest one within
+    them (edge_clamp_sweep; exact, so no greedy fix can run away down a
+    slope). Concave creases and corners lose ~1-2 m, passed on up the
+    capped slope above them (islands seed 5: land mean 0.35 m, 99th
+    percentile 4 m; rough summits at the cap up to ~25 m)."""
     s_cap = np.full(h.shape, math.tan(math.radians(P["max_slope_deg"])), np.float32)
     if steep is not None:
         s_cap[steep] = math.tan(math.radians(P["karst_max_slope_deg"]))
     free = np.zeros(h.shape, np.bool_)
     h = np.ascontiguousarray(h, dtype=np.float64)
+    if P["face_cap"]:
+        slope_limit(h, free, s_cap, PX_FINE)
+        Lx, Ly = face_edge_bounds(h, s_cap, PX_FINE)
+        del s_cap, free
+        for i in range(400):
+            if edge_clamp_sweep(h, Lx, Ly, i % 4) == 0:
+                break
+        del Lx, Ly
+        log(f"face slope cap: {i + 1} sweeps")
+        return xp.host(fill_isolated_water(h, ocean))
     for _ in range(4):
         slope_limit(h, free, s_cap, PX_FINE)
         # the chamfer bounds each neighbour step; a ridge or cliff corner
@@ -308,7 +373,7 @@ def generate_ria_coast(args, P, theme):
     s_c = zones["s_c"]
     n2 = min(P["steps_pinned"], P["steps"] - 1)
     hc, _, _, _ = evolve(h0, ocean_p, U, K, zones["kd"], P["G"], s_c, dxc,
-                                 P["steps"] - n2, P["dt"], P["a_c"])
+                         P["steps"] - n2, P["dt"], P["a_c"], flow_random=P["flow_random"], seed=args.seed)
     if args.debug:
         Image.fromarray(colorize(np.where(ocean_p, -20.0, hc), dxc)).save(f"{args.out}_dbg0_paleo.png")
 
@@ -352,7 +417,8 @@ def generate_ria_coast(args, P, theme):
     hc[ocean_c] = 0.0
     U2 = np.where(delta_c, 0.0, U)
     hc, A, rcv, order = evolve(hc, ocean_c, U2, K, zones["kd"], P["G"], s_c, dxc, n2, P["dt"], P["a_c"],
-                               pinned=pinned | delta_c, label="after the rise")
+                               pinned=pinned | delta_c, label="after the rise",
+                               flow_random=P["flow_random"], seed=args.seed)
     hc[ocean_c] = np.minimum(bathy, -0.5)
     # 5a. relief above the drainage network is raised (hills x relief_k_hill,
     # ranges x relief_k_mtn); valley floors, river corridors, the delta and
@@ -393,6 +459,8 @@ def generate_ria_coast(args, P, theme):
     del w_det, w_rid
     h, ocean = sea_from_contour(h, px=PX_FINE)
     log(f"upsampled + detail; sea {ocean.mean() * 100:.0f}%")
+    # rounded crests (off while crest_round_k = 0); Danxia cliffs stay sharp
+    h = round_crests(h, ocean, P, keep=plat_f > 0.3)
     if args.debug:
         dbg_crop(h, ocean, f"{args.out}_dbg2_detail")
 
