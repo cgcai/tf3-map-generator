@@ -36,6 +36,11 @@ sys.path.insert(0, str(ROOT))
 from tf3map.climates import get_climate  # noqa: E402
 from tf3map.themes import DEFAULT_THEME, get_theme  # noqa: E402
 
+# the game name list to pick for the editor map (its industries are named after
+# random towns of that list): the towns we import follow the theme
+GAME_NAMES = {"ria_coast": "China"}
+GAME_NAMES_DEFAULT = "Asia"             # the tropical climate's default list
+
 PY = sys.executable
 Image.MAX_IMAGE_PIXELS = None
 
@@ -160,7 +165,7 @@ def package(a):
         game=dict(title="Transport Fever 3", climate=climate.title, economy="All industries",
                   map_size=f"{'Very Large' if n == 4097 else 'Large' if n == 3585 else n} 1:1",
                   size_px=n, side_km=round((n - 1) * 4 / 1000, 3),
-                  import_settings=st["import_settings"], town_name_list="Chinese (suggested)"),
+                  import_settings=st["import_settings"], town_name_list=GAME_NAMES.get(theme.name, GAME_NAMES_DEFAULT) + " (suggested)"),
         generator=dict(commit=commit, dirty=dirty, backend=backend[-1] if backend else None,
                        environment=versions(),
                        commands=[rel_cmd(gen), rel_cmd(place)],
@@ -207,7 +212,7 @@ def write_readme(dest, m):
         f"{len(layers)} layer masks to `biomes`, and the `.lua` to `towns_industries` "
         "(`...\\Steam\\userdata\\<id>\\3493540\\local\\`).",
         f"2. Map Editor: create a **{m['game']['climate']}** editor map (the climate cannot be changed later), "
-        f"**{m['game']['map_size']}**, economy **{m['game']['economy']}**, town names: Chinese (the game names "
+        f"**{m['game']['map_size']}**, economy **{m['game']['economy']}**, name list **{m['game']['town_name_list'].split(' (')[0]}** (the game names "
         "industries after a random town of the list).",
         f"3. Terrain: import `{slug}_heightmap` with Minimum Height **{s['Minimum Height']}**, Maximum Height "
         f"**{s['Maximum Height']}**, Water Level **{s['Water Level']}**.",
