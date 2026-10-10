@@ -119,12 +119,14 @@ def rel_cmd(cmd):
 def summary(plog):
     """Town and industry counts from the placement log."""
     towns = re.findall(r"^placed (\d+)/(\d+) towns, (\d+) industries", plog, re.M)
-    mst = re.findall(r"(\d+)/(\d+) edges pass", plog)
+    mst = re.findall(r"(\d+)/(\d+) (?:road )?edges pass", plog)
+    sea = re.findall(r"^\s*sea / ridge links .*: (\d+)$", plog, re.M)
     inds = re.findall(r"^industries: demand set - (.*)$", plog, re.M)
     needs = re.findall(r"^town needs at the start .*?\): (.*)$", plog, re.M)
     return dict(towns=int(towns[-1][0]) if towns else None, towns_cap=int(towns[-1][1]) if towns else None,
                 industries=int(towns[-1][2]) if towns else None,
-                street_mst=f"{mst[-1][0]}/{mst[-1][1]} edges buildable" if mst else None,
+                street_mst=(f"{mst[-1][0]}/{mst[-1][1]} edges buildable"
+                            + (f" + {sea[-1]} sea links (ships)" if sea and int(sea[-1]) else "")) if mst else None,
                 industry_set=inds[-1] if inds else None, town_needs=needs[-1] if needs else None)
 
 
