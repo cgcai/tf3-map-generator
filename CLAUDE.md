@@ -134,6 +134,9 @@ below hold for every theme.
   game's volcano layer only counts below 1000 m).
 - Town/industry rules carry over. The placement tool gives every island
   (and each side of the ridge) a role linked to other regions by chains.
+  **20 towns is a ceiling, not a target** (user, 2026-10-10): towns only
+  at logical sites with Chaoshan spacing, best first, stop when no good
+  site is left; no gap-fill towns. Coverage comes from industries.
 - Industry names: the Lua has no name field (the editor's record has none;
   the game names industries from the map's name list).
 
