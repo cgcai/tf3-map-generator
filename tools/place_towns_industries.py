@@ -12,7 +12,8 @@ Usage
          (evaluate an existing towns_industries file: street MST, coverage, chains)
 
 Inputs   MAP_heightmap.png (16-bit, any 4k+1 size) and MAP_settings.json
-         (import Min/Max; optional deep_harbours_xy_m, kept free of industries)
+         (import Min/Max; optional theme, deep_harbours_xy_m - kept free of
+         industries), optional MAP_islands.png / MAP_volcano.png (biome layers)
 Outputs  PREFIX_towns_industries.lua  (default PREFIX = MAP)
          PREFIX_placement.png         map with towns (site-type letter), street
                                       MST, industries, chain links, dead zones
@@ -64,7 +65,9 @@ Model (16 m analysis grid)
             archipelago (and a quarry on an island when one has a flat pad),
             resource industries in every hill / range / mesa region (1 + 1 per
             15 km^2, until 80 % of it is within 2.5 km), then in the remaining
-            dead zones (land > 3 km from any town or industry).
+            dead zones (land > 3 km from any town or industry); an island
+            site on each islet / landmass without a town (islands theme, or
+            a landmass left without one), see below.
   Sets      --industries demand (default), as the game does: the editor
             generates industries from the towns' cargo needs (map_editor.tl),
             per cargo the chain in economy/<eco>.eco.lua cargoRequiredIndustries,
@@ -90,8 +93,46 @@ Model (16 m analysis grid)
             input is on the map). With --industries all, cities (size >= 1.8)
             may start with a tier-1 need whose producer is placed.
   Names     The game names industries "<town from its name list> <type>" and
-            the import has no name field; the log and the PNG give suggested
-            names after the nearest town ("Shantou Coal Mine") for renaming.
+            the import has no name field (we write none: names never stick);
+            the log and the PNG give suggested names after the nearest town
+            ("Shantou Coal Mine") for renaming. Town names by theme: South
+            China (ria_coast), South-East Asian islands (islands).
+
+Themes and landmasses ("theme" in MAP_settings.json; absent = ria_coast)
+  Landmass  land joined by water a town road can bridge (BRIDGE = 250 m, the
+            editor's limit). Town landmasses: the largest, and every other
+            with >= MASS_KM2 of land and a town footprint (islands theme: also
+            islets >= ISLET_KM2 with a fishing-village footprint); each gets a
+            town, one left without one becomes an island again. Towns and
+            road-served industries go on them; the rest of the land is
+            "island" land (ship-served sites, cyan ring).
+  Sea links The editor's street MST spans ALL towns (Euclidean, Prim) and
+            skips an edge it cannot build: an edge between two landmasses
+            never connects (A* bridges <= 250 m) - a sea link, served by
+            ships, not an error. Every other edge must pass, and each
+            landmass's towns must be connected through its own edges: the MST
+            may hold only (landmasses with towns - 1) sea links, otherwise a
+            town far along a curved island is linked to it across the sea
+            and the island's network splits; such a site is skipped. Sea
+            links are logged apart and drawn dashed.
+  Ships     With several landmasses (or theme islands) chain routes also go
+            by ship to a landmass without an input: road to the shore,
+            landing, the sea, landing (ROUTE landing each); a landmass with
+            an input of the group keeps its road route (same-island first).
+  islands   (South-East Asian archipelago, no rivers): all water is sea, the
+            river site types (estuary head, river mouth, delta, confluence,
+            karst river town) are not used; instead harbour towns (by a
+            natural deep harbour from deep_harbours_xy_m: a town, not a
+            port), bay-head beach towns (a valley reaching a bay), isthmus
+            towns (a tombolo or neck joining two parts of an island),
+            volcano-flank villages (lower slopes of MAP_volcano.png, the
+            biome layer), islet fishing villages, besides bay heads, coves,
+            karst-bay towns, valley mouths, basins, passes and the generic
+            coastal / plain / hill towns. Islets and islands without a town
+            (a volcano too steep for one) get island industries, 1 + 1 per
+            10 km^2 (forest, quarry, plantation, ...; else fishing grounds
+            off them), up to ISLET_MAX. All water is one sea (a crater lake
+            apart).
 """
 import argparse
 import json
@@ -316,6 +357,17 @@ NAMES = ["Haifeng", "Lufeng", "Huilai", "Raoping", "Chenghai", "Nan'ao", "Zhangp
          "Chaoyang", "Haimen", "Gurao", "Dahao", "Huanggang", "Jiazi", "Shenquan", "Jinghai", "Liusha",
          "Fengshun", "Pinghe", "Hua'an", "Changtai", "Tong'an", "Nan'an", "Anxi", "Xianyou", "Fuqing",
          "Changle", "Sanrao", "Anbu", "Jinzao", "Queshi", "Mianhu", "Shaxi", "Xiashan", "Guanbu"]
+# South-East Asian island place names (Thai, Malay / Indonesian, Filipino,
+# Taiwanese coast) for the islands theme
+MAJOR_ISL = ["Kuah", "Nathon", "Magong", "Hengchun", "Labuan Bajo"]
+NAMES_ISL = ["Patong", "Chalong", "Rawai", "Kata", "Karon", "Kamala", "Lamai", "Chaweng", "Maenam", "Bophut",
+             "Thong Sala", "Haad Rin", "Ao Nang", "Saladan", "Ban Tai", "Sanur", "Amed", "Candidasa", "Lovina",
+             "Senggigi", "Padang Bai", "Kuta", "Batu Ferringhi", "Teluk Bahang", "Tanjung Bungah", "Tekek",
+             "Juara", "Salang", "Air Batang", "Pantai Cenang", "Kenting", "Fangliao", "Checheng", "Donggang",
+             "Baisha", "Huxi", "Xiyu", "Coron", "El Nido", "Puerto Galera", "Sabang", "Port Barton", "Moalboal",
+             "Panglao", "Alona", "Siquijor", "Malapascua", "Bantayan", "Basco", "Romblon", "Culion", "Taytay",
+             "Banda Neira", "Ternate", "Tidore", "Likupang", "Bunaken", "Hin Kong"]
+NAME_SETS = {"ria_coast": (MAJOR, NAMES, "Xincun"), "islands": (MAJOR_ISL, NAMES_ISL, "Kampung Baru")}
 
 TOWN = dict(r_fp=500.0,        # town footprint radius (m); 4 m check within it:
             rough=0.30,        # ... at most this share rough (dry, slope >= flat_s)
@@ -371,7 +423,13 @@ CORRIDOR = 400.0               # no other industry this close to an industry's r
 APPROACH = (1.35, 400.0)       # industry road to the nearest town (by road) <= a x straight + b m
 EDGE_GAP = 700.0               # land industries keep this from the map edge (m)
 HARBOUR_GAP = 700.0            # water industries keep this from natural deep harbours (m)
-BRIDGE = 250.0                 # longest bridge a town road can build (m), for the mainland mask
+BRIDGE = 250.0                 # longest bridge a town road can build (m), for the landmass masks
+MASS_KM2 = 5.0                 # a landmass other than the largest hosts towns from this much land
+ISLET_KM2 = 0.8                # islands theme: an islet from this size may take a fishing village
+ISLET_SITE_KM2 = 0.25          # islands theme: islets from this size (without a town) get an island site ...
+ISLET_MAX = 6                  # ... at most this many (1 + 1 per 10 km^2 each)
+ISLET_TYPES = ("forest", "quarry", "rubber_farm", "coal_mine", "iron_ore_mine")
+SEA_LINK = (90, 200, 255)      # sea links in the PNG (dashed)
 COVER_R = 2500.0               # land within this of a town or industry counts as served
 GAP_GOAL = 3000.0              # fill dead zones until no land is farther than this ...
 MAX_FILL = 8                   # ... with at most this many extra industries
@@ -424,6 +482,12 @@ SITES = {
     "islands": ("karst-bay town", "I", 6.0, 1.0, 1500.0),
     "bayhead": ("bay head", "H", 4.5, 1.0, 1000.0),
     "cove": ("sheltered cove", "c", 3.0, 0.8, 800.0),
+    "harbour": ("harbour town", "S", 8.5, 1.9, 1500.0),          # islands theme from here ...
+    "beach": ("bay-head beach town", "A", 7.0, 1.5, 1200.0),
+    "tombolo": ("isthmus town", "T", 6.0, 1.2, 1500.0),
+    "volcano": ("volcano-flank village", "F", 3.5, 0.6, 700.0),
+    "islet": ("islet fishing village", "f", 3.0, 0.6, 500.0),
+    "fishing": ("fishing village", "w", 2.5, 0.6, 500.0),       # ... to here (island too rough for a town)
     "coast": ("coastal plain", "P", 2.0, 0.9, 0.0),
     "plain": ("plain market town", "L", 1.8, 0.9, 0.0),
     "upland": ("hill valley town", "U", 1.5, 0.8, 0.0),
@@ -762,6 +826,8 @@ class Terrain:
         with open(prefix + "_settings.json") as f:
             settings = json.load(f)
         s = settings["import_settings"]
+        self.theme = settings.get("theme", "ria_coast")
+        isl_theme = self.theme == "islands"
         v = np.asarray(Image.open(prefix + "_heightmap.png"))
         lo, hi = float(s["Minimum Height"]), float(s["Maximum Height"])
         self.hf = (lo + v.astype(np.float32) * np.float32((hi - lo) / 65535.0))
@@ -789,6 +855,10 @@ class Terrain:
             core = lab == np.argmax(np.bincount(lab.ravel())[1:]) + 1
         self.sea = wet & (ndimage.distance_transform_edt(~core) * DX <= R_SEA + DX)
         self.river = wet & ~self.sea
+        if isl_theme:                        # no rivers: narrow straits, lagoons and inlets are sea too
+            lab, nl = ndimage.label(wet, structure=np.ones((3, 3)))   # (a crater lake is not)
+            self.sea = lab == np.argmax(np.bincount(lab.ravel())[1:]) + 1 if nl else wet.copy()
+            self.river = np.zeros_like(wet)
         self.d_sea, self.d_river, self.d_water = edt(self.sea), edt(self.river), edt(wet)
         self.d_land = edt(~wet)                                      # for water cells: to the shore
         self.d_mouth = edt(self.river & ndimage.binary_dilation(self.sea, iterations=2))
@@ -810,11 +880,13 @@ class Terrain:
         self.d_edge = np.minimum(e[:, None], e[None, :])
         w = 2 * int(500 / DX) + 1
         self.relief = ndimage.maximum_filter(self.h, w) - ndimage.minimum_filter(self.h, w)
-        # road-connected mainland: land plus water a bridge can span
-        lab, nl = ndimage.label(~wet | (self.d_land <= BRIDGE / 2))
-        cnt = np.bincount(lab.ravel(), weights=(~wet).ravel())
-        cnt[0] = 0
-        self.main = ~wet & (lab == np.argmax(cnt))
+        # volcano (islands theme): the biome layer MAP_volcano.png, for flank villages
+        self.volcano = np.zeros(wet.shape, bool)
+        p = prefix + "_volcano.png"
+        if isl_theme and os.path.exists(p):
+            m = np.asarray(Image.open(p).convert("L")) > 127
+            if m.shape == self.hf.shape:
+                self.volcano = ndimage.uniform_filter(m.astype(np.float32), C + 1)[::C, ::C] > 0.3
         # flat ground = connected gentle (< 4 %) dry land; big flats >= 0.3 km^2
         self.flat = self.land & (self.slope < 0.04) & (self.h > 0.5)
         lab, nl = ndimage.label(self.flat)
@@ -848,9 +920,74 @@ class Terrain:
         self._plateaus()
         self._hydro()
         self._zones()
+        self._landmasses()
         self._bays()
         self._archipelagos(prefix)
+        self._islets()
         self._hill_regions()
+
+    def _landmasses(self):
+        """Landmasses: land joined by water a town road can bridge (BRIDGE),
+        labelled in mass_lab (islets too: ship legs run between labels).
+        Town landmasses (main): the largest, and every other with >= MASS_KM2
+        of land and a (loose) town footprint; islands theme: or a village
+        footprint, and islets >= ISLET_KM2 with one (fishing villages).
+        keep_masses() turns one that got no town back into island land."""
+        wet = self.wet
+        lab, nl = ndimage.label(~wet | (self.d_land <= BRIDGE / 2))
+        cnt = np.bincount(lab.ravel(), weights=(~wet).ravel())
+        cnt[0] = 0
+        self.mass_lab = np.where(wet, 0, lab)
+        km2 = cnt * DX * DX / 1e6
+        big = int(np.argmax(cnt))
+        keep = {big: "main"}
+        lim = min(MASS_KM2, ISLET_KM2) if self.theme == "islands" else MASS_KM2
+        cand = [int(k) for k in np.argsort(-cnt, kind="stable") if k != big and km2[k] >= lim]
+        if cand:
+            fp = town_mask(self, 400, 600, 84, True, anywhere=True)       # the loosest town footprint
+            vil = village_mask(self, True, anywhere=True) & (self.d_water >= TOWN["shore"])
+            for k in cand:
+                m = lab == k
+                if km2[k] >= MASS_KM2 and ((fp & m).any() or self.theme == "islands" and (vil & m).any()):
+                    keep[k] = "island"
+                elif self.theme == "islands" and (vil & m).any():
+                    keep[k] = "islet"
+        self.masses = {k: dict(id=k, km2=float(km2[k]), kind=v) for k, v in keep.items()}
+        self.main = ~wet & np.isin(lab, list(keep))
+
+    def keep_masses(self, ids):
+        """Town landmasses without a town (ids = those with one) become
+        island land: ship-served sites only. Returns the dropped ones."""
+        gone = [self.masses.pop(k) for k in [k for k in self.masses if k not in ids]]
+        for g in gone:
+            m = self.mass_lab == g["id"]
+            self.main &= ~m
+            self.islands |= m
+        if gone:
+            self._islets(gone)
+            self._hill_regions()
+        return gone
+
+    def _islets(self, gone=()):
+        """Islets for island sites, >= ISLET_SITE_KM2, largest first: in the
+        islands theme all land off the town landmasses, else only landmasses
+        that got no town (gone)."""
+        self.islets = []
+        if self.theme == "islands":
+            isl = self.islands
+        elif gone:
+            isl = np.isin(self.mass_lab, [g["id"] for g in gone])
+        else:
+            return
+        lab, nl = ndimage.label(isl, structure=np.ones((3, 3)))
+        area = np.bincount(lab.ravel(), minlength=nl + 1) * DX * DX / 1e6
+        area[0] = 0
+        for k in np.argsort(-area, kind="stable"):
+            if area[k] < ISLET_SITE_KM2:
+                break
+            m = lab == k
+            ii, jj = np.nonzero(m)
+            self.islets.append(dict(mask=m, km2=float(area[k]), centre=(int(ii.mean()), int(jj.mean()))))
 
     def _plateaus(self):
         """Plateau tops: see PLATEAU. Sets rise (m above the lowest ground
@@ -977,9 +1114,13 @@ class Terrain:
     def _archipelagos(self, prefix):
         """Clusters of small islands (Ha Long-style karst islands): islands
         from MAP_islands.png (land off the main landmass) or the heightmap;
-        >= 4 islands of <= 0.6 km^2 within 600 m of each other."""
+        >= 4 islands of <= 0.6 km^2 within 600 m of each other. Islands
+        theme: island land = land off the town landmasses (its islands layer
+        may cover every island)."""
         p = prefix + "_islands.png"
-        if os.path.exists(p):
+        if self.theme == "islands":
+            isl = ~self.wet & ~self.main
+        elif os.path.exists(p):
             m = np.asarray(Image.open(p)) > 127
             isl = ndimage.uniform_filter(m.astype(np.float32), C + 1)[::C, ::C] > 0.3
         else:
@@ -1112,7 +1253,7 @@ def site_check(T, x, y, kind, site=""):
         if st["rough"] > rough or st["dry"] < dry or st["slope"] >= slope:
             bad.append(f"footprint rough {st['rough']:.2f}, dry {st['dry']:.2f}, slope {st['slope']:.3f}")
         if not st["main"]:
-            bad.append("not road-connected to the mainland")
+            bad.append("not on a town landmass")
         if T.d_head[T.cell(x, y)] < TOWN["head"] - DX:
             bad.append(f"only {T.d_head[T.cell(x, y)]:.0f} m from the head of a river")
         return st, bad
@@ -1135,7 +1276,7 @@ def site_check(T, x, y, kind, site=""):
     if site == "plateau" and st["rise"] < PLATEAU["rise"][0] - 10:
         bad.append(f"only {st['rise']:.0f} m above the lowland")
     if not st["main"] and site != "island":          # island sites ship by water
-        bad.append("not road-connected to the mainland")
+        bad.append("not on a town landmass")
     return st, bad
 
 
@@ -1156,6 +1297,7 @@ class Router:
         self.no = np.zeros(T.h.shape, np.bool_)
         self.zero = np.zeros(T.h.shape)
         self.shore = self.ok & ndimage.binary_dilation(T.wet, structure=np.ones((3, 3)))
+        self.ship = T.theme == "islands" or len(T.masses) > 1     # chain legs by ship between landmasses
         self._cache = {}
         self.calls = 0
 
@@ -1199,10 +1341,34 @@ class Router:
                     low |= min(self.h[p], self.h[q]) < ROUTE["low_bank"]
         return dict(length=L, path=path[::-1], bridge=br, low_bridge=low)
 
+    def nb_min(self, val, aux, mask):
+        """Per cell of mask: the smallest val among its 8 neighbours, and
+        that neighbour's aux values (float lengths, int members)."""
+        nc = self.T.nc
+        new = lambda a: np.zeros(val.shape) if a.dtype.kind == "f" else np.full(val.shape, -1, np.int64)
+        best = np.full(val.shape, np.inf)
+        out = [new(a) for a in aux]
+        for di in (-1, 0, 1):
+            for dj in (-1, 0, 1):
+                if di == 0 and dj == 0:
+                    continue
+                sl_d = np.s_[max(0, di):nc + min(0, di), max(0, dj):nc + min(0, dj)]
+                sl_s = np.s_[max(0, -di):nc + min(0, -di), max(0, -dj):nc + min(0, -dj)]
+                sc = np.full(val.shape, np.inf)
+                sc[sl_s] = val[sl_d]
+                m = mask & (sc < best)
+                best[m] = sc[m]
+                for a, o in zip(aux, out):
+                    sh = new(a)
+                    sh[sl_s] = a[sl_d]
+                    o[m] = sh[m]
+        return best, out
+
     def chain_field(self, land, water=()):
         """Chain route field from industries at land cells and water cells:
         cost, length (m) and the member cell (flat index) each cell reaches
-        first. Water members ship to the nearest landing (+ landing cost)."""
+        first. Water members ship to the nearest landing (+ landing cost);
+        with self.ship, land members also ship to landmasses without one."""
         key = (tuple(sorted(land)), tuple(sorted(water)))
         if key in self._cache:
             return self._cache[key]
@@ -1217,33 +1383,39 @@ class Router:
             for i, j in water:
                 init_s[i, j] = 0.0
             s_cost, s_len, _, s_src = self.run(init_s, mode="sea")
-            s_src = s_src.reshape(nc, nc)
-            best = np.full(init.shape, np.inf)
-            blen = np.zeros(init.shape)
-            bsrc = np.full(init.shape, -1, np.int64)
-            for di in (-1, 0, 1):
-                for dj in (-1, 0, 1):
-                    if di == 0 and dj == 0:
-                        continue
-                    sc = np.full(init.shape, np.inf)
-                    sl_d = np.s_[max(0, di):nc + min(0, di), max(0, dj):nc + min(0, dj)]
-                    sl_s = np.s_[max(0, -di):nc + min(0, -di), max(0, -dj):nc + min(0, -dj)]
-                    sc[sl_s] = s_cost[sl_d]
-                    sln = np.zeros(init.shape)
-                    sln[sl_s] = s_len[sl_d]
-                    ssr = np.full(init.shape, -1, np.int64)
-                    ssr[sl_s] = s_src[sl_d]
-                    m = self.shore & (sc < best)
-                    best[m], blen[m], bsrc[m] = sc[m], sln[m], ssr[m]
+            best, (blen, bsrc) = self.nb_min(s_cost, (s_len, s_src.reshape(nc, nc)), self.shore)
             m = np.isfinite(best) & (best + ROUTE["landing"] < init)
             init[m] = best[m] + ROUTE["landing"]
             init_len[m] = blen[m] + DX
             member0[m] = bsrc[m]
         cost, length, _, src = self.run(init, init_len, mode="chain")
         member = np.where(src >= 0, member0.ravel()[np.maximum(src, 0)], -1).reshape(init.shape)
+        if self.ship and land:
+            cost, length, member = self.ship_legs(land, cost, length, member)
         out = (cost.astype(np.float32), length.astype(np.float32), member.astype(np.int64))
         self._cache[key] = out
         return out
+
+    def ship_legs(self, land, cost, length, member):
+        """Cells on landmasses without a land member: by ship - road to a
+        shore the members reach, landing, the sea, landing, road - where
+        that beats their route so far (none, or via a water member). A
+        landmass with a member keeps its road route (same-island inputs)."""
+        T, nc, lnd = self.T, self.T.nc, ROUTE["landing"]
+        off = (T.mass_lab > 0) & ~np.isin(T.mass_lab, np.unique([T.mass_lab[c] for c in land]))
+        if not off.any():
+            return cost, length, member
+        load = np.where(self.shore & ~off & np.isfinite(cost), cost, np.inf)
+        s0, (l0, m0) = self.nb_min(load, (length, member), T.wet)    # loading: shore -> adjacent water
+        if not np.isfinite(s0).any():
+            return cost, length, member
+        s_cost, s_len, _, s_src = self.run(np.where(np.isfinite(s0), s0 + lnd, np.inf), l0 + DX, mode="sea")
+        s_mem = np.where(s_src >= 0, m0.ravel()[np.maximum(s_src, 0)], -1).reshape(nc, nc)
+        best, (blen, bmem) = self.nb_min(s_cost, (s_len, s_mem), self.shore & off)
+        c2, l2, _, src2 = self.run(np.where(np.isfinite(best), best + lnd, np.inf), blen + DX, mode="chain")
+        m2 = np.where(src2 >= 0, bmem.ravel()[np.maximum(src2, 0)], -1).reshape(nc, nc)
+        upd = off & (c2 < cost)
+        return np.where(upd, c2, cost), np.where(upd, l2, length), np.where(upd, m2, member)
 
 
 def prim_mst(pts):
@@ -1294,17 +1466,54 @@ def edge_check(T, R, a, b):
                 path=r["path"], bridge=r["bridge"], low_bridge=r["low_bridge"])
 
 
+def link_check(T, R, a, b):
+    """edge_check, or a sea link between towns on different landmasses:
+    the editor's A* (bridges <= 250 m) finds no road and skips the edge
+    ("NOT connected"); ships and ferries serve it. Not an error by itself."""
+    if T.mass_lab[a] == T.mass_lab[b]:
+        return edge_check(T, R, a, b)
+    return dict(D=cdist(a, b), water=T.water_run(a, b)[0], low=False, L=np.inf, ratio=np.inf, ok=False, sea=True,
+                warn=False, why=["sea link (towns on different landmasses)"], path=[], bridge=0.0, low_bridge=False)
+
+
+def mst_split(T, cells, res):
+    """Towns on one landmass are road-connected through its own MST edges
+    only if the MST (a tree over all towns) holds exactly (landmasses with
+    towns - 1) sea links; each extra sea link splits a landmass's towns.
+    Returns the number of extra sea links."""
+    n_mass = len({int(T.mass_lab[c]) for c in cells})
+    return max(0, sum(bool(r.get("sea")) for r in res) - (n_mass - 1))
+
+
+def mst_checks(T, R, cells):
+    """The editor's street MST over the town cells and each edge's check."""
+    edges = prim_mst(cells)
+    return edges, [link_check(T, R, cells[a], cells[b]) for a, b in edges]
+
+
 # --------------------------------------------------------------------------
 # town sites
 
-def town_mask(T, h_max, edge=None, shore=None, loose=False):
+def town_mask(T, h_max, edge=None, shore=None, loose=False, anywhere=False):
+    """Cells whose town footprint should pass (16 m pre-check); anywhere:
+    on any land, not only the town landmasses."""
     rough = T.disk("rough4", TOWN["r_fp"])
     dry = T.disk("land", TOWN["r_fp"])
     ms = T.dry_slope(TOWN["r_fp"])
     r_max, d_min, s_max = TOWN["loose"] if loose else (TOWN["rough"], TOWN["dry"], TOWN["slope"])
-    return (T.land & T.main & (T.slope < TOWN["flat_s"] + 0.01 * loose) & (rough <= r_max) & (dry >= d_min)
-            & (ms < s_max) & (T.d_water >= (shore or TOWN["shore"])) & (T.h < h_max) & (T.d_head >= TOWN["head"])
-            & (T.d_edge >= (edge or TOWN["edge"])) & (T.zone != RANGE) & (T.zone != MESA))
+    return (T.land & (anywhere or T.main) & (T.slope < TOWN["flat_s"] + 0.01 * loose) & (rough <= r_max)
+            & (dry >= d_min) & (ms < s_max) & (T.d_water >= (shore or TOWN["shore"])) & (T.h < h_max)
+            & (T.d_head >= TOWN["head"]) & (T.d_edge >= (edge or TOWN["edge"])) & (T.zone != RANGE)
+            & (T.zone != MESA))
+
+
+def village_mask(T, relaxed=False, anywhere=False):
+    """Cells whose village footprint (TOWN village: 250 m) should pass."""
+    V = TOWN["village"]
+    r = V["r_fp"]
+    r_max, d_min, s_max = V["relaxed"] if relaxed else (V["rough"], V["dry"], V["slope"])
+    return (T.land & (anywhere or T.main) & (T.disk("rough4", r) <= r_max) & (T.disk("land", r) >= d_min)
+            & (T.dry_slope(r) < s_max) & (T.h > 3) & (T.d_head >= TOWN["head"]) & (T.d_edge >= 600))
 
 
 def town_quality(T):
@@ -1315,8 +1524,9 @@ def town_quality(T):
     return (1 - rough) ** 2 * T.disk("land", TOWN["r_fp"]) * (0.3 + plain) * (0.55 + 0.45 * acc) * np.exp(-T.h / 300)
 
 
-def snap(T, ok, tq, anchor, r_m, pref=None, tries=12):
-    """Best town footprint within r_m of the anchor that passes the 4 m check."""
+def snap(T, ok, tq, anchor, r_m, pref=None, tries=12, check=""):
+    """Best town footprint within r_m of the anchor that passes the 4 m check
+    (check: "" town, "village" / "village_r" a village footprint)."""
     i, j = anchor
     sl, d2 = window(T.h.shape, i, j, int(r_m / DX) + 1)
     s = tq[sl] * np.exp(-d2 / (0.75 * r_m) ** 2)
@@ -1329,7 +1539,7 @@ def snap(T, ok, tq, anchor, r_m, pref=None, tries=12):
             return None
         a, b = divmod(k, s.shape[1])
         c = (a + sl[0].start, b + sl[1].start)
-        if not site_check(T, *T.xy(*c), "town")[1]:
+        if not site_check(T, *T.xy(*c), "town", check)[1]:
             return c
         block(s, a, b, 64.0)
     return None
@@ -1344,15 +1554,18 @@ def find_sites(T, R, rng):
     sites = []
     nc = T.nc
 
-    def add(kind, anchor, prio, note, ok=ok_lo, pref=None, r_m=None, size=None):
-        c = snap(T, ok, tq, anchor, r_m or SITES[kind][4], pref)
+    def add(kind, anchor, prio, note, ok=ok_lo, pref=None, r_m=None, size=None, check=""):
+        c = snap(T, ok, tq, anchor, r_m or SITES[kind][4], pref, check=check)
         if c is None:
             return False
         sites.append(dict(kind=kind, ij=c, anchor=anchor, prio=float(prio), note=note,
                           size=size or SITES[kind][3], q=float(tq[c])))
+        if check:
+            sites[-1]["check"] = check
         return True
 
     by_water = np.exp(-T.d_water / 500)
+    rivers = T.theme != "islands"            # islands theme: no rivers, no river site types
     # river mouths: the river's last cell before the sea; where the bay
     # around is enclosed it is the head of the estuary = the lowest point a
     # bridge (<= 160 m of water) can cross the river
@@ -1361,8 +1574,9 @@ def find_sites(T, R, rng):
     r = T.rec
     m = (r >= 0) & ~seaf
     m[m] = seaf[r[m]]
+    outlet = m.reshape(T.h.shape)            # land cells draining straight into the sea
     cand = np.flatnonzero(m & (A >= 8.0))
-    mouths = nms([divmod(int(k), nc) for k in cand], A[cand], 2000.0, 8)
+    mouths = nms([divmod(int(k), nc) for k in cand], A[cand], 2000.0, 8) if rivers else []
     T.mouths = mouths
     a_main = mouths[0][1] if mouths else 1.0
     for rank, (c, a) in enumerate(mouths):
@@ -1385,7 +1599,7 @@ def find_sites(T, R, rng):
     # confluences: two streams of >= 3 km^2 meet on a valley floor
     cf = (T.top2 >= 3.0) & ~T.sea & (T.zone != RANGE) & (T.zone != MESA) & (T.h < TOWN["h_up"]) & (near_mouth > 1500)
     cells = np.argwhere(cf)
-    for c, a in nms(cells, T.top2[cf], 1500.0, 10):
+    for c, a in nms(cells, T.top2[cf], 1500.0, 10) if rivers else ():
         add("confluence", c, SITES["confluence"][2] * min(1.25, (a / 8.0) ** 0.25), f"tributary {a:.0f} km^2",
             ok=ok_up, pref=np.exp(-T.d_water / 400))
     # valley mouths: a stream from the hills enters the open plain
@@ -1455,7 +1669,7 @@ def find_sites(T, R, rng):
                     f"foot of the {hs[k]:.0f} m {'range' if in_range else 'hill'} pass", ok=ok_up)
     # karst river towns: flat floor among the towers, by the river
     K = T.zone == KARST
-    if K.any():
+    if K.any() and rivers:
         Kd = ndimage.binary_dilation(K, iterations=int(400 / DX))
         near_r = (T.d_river <= 600) | (T.d_chan <= 300)
         s = np.where(ok_lo & Kd & near_r, tq * (0.2 + 10 * T.karst_density) * np.exp(-T.d_water / 600), -np.inf)
@@ -1493,6 +1707,8 @@ def find_sites(T, R, rng):
                 if add("islands", c, SITES["islands"][2] * float(np.exp(v / 4000)), f"faces {arch['n']} karst islands",
                        ok=ok_, pref=pref, r_m=r_):
                     break
+    if not rivers:
+        island_sites(T, add, ok_lo, ok_up, outlet)
     # generic coastal-plain, plain and hill-valley towns, spread over the
     # flats; looser height / edge / shore limits as fallbacks
     noise = np.clip(1 + 0.15 * smooth_noise(T.h.shape, rng, 600), 0.6, 1.4)
@@ -1512,9 +1728,102 @@ def find_sites(T, R, rng):
                               size=SITES[kind][3] * (0.8 if loose else 1.0), q=float(tq[c]), check=st))
             sl, d2 = window(T.h.shape, *c, int(1100 / DX) + 1)
             taken[sl] |= d2 <= 1100 ** 2
+    if len(T.masses) > 1:
+        mass_villages(T, sites, add)
     for k, s_ in enumerate(sites):
         s_["id"] = k
     return sites
+
+
+def necks(T, r_m=600.0, part_km2=1.0):
+    """Isthmuses and tombolos: land narrower than 2 r_m (outside the opening
+    of the land by a disk of r_m) that joins two broad parts of >= part_km2.
+    Returns [(cell on the neck's middle, its width m)]."""
+    land = ~T.wet
+    broad = land & (edt(T.d_water > r_m) <= r_m + DX)
+    lb, nb = ndimage.label(broad)
+    area = np.bincount(lb.ravel(), minlength=nb + 1) * DX * DX / 1e6
+    area[0] = 0
+    lt, nt = ndimage.label(land & ~broad, structure=np.ones((3, 3)))
+    out = []
+    for k, sl in enumerate(ndimage.find_objects(lt), 1):
+        sl = tuple(slice(max(0, s.start - 2), s.stop + 2) for s in sl)
+        mk = lt[sl] == k
+        if mk.sum() < 6:
+            continue
+        ring = ndimage.binary_dilation(mk, iterations=2) & ~mk
+        parts = np.unique(lb[sl][ring])
+        if (area[parts[parts > 0]] >= part_km2).sum() < 2:
+            continue
+        ii, jj = np.nonzero(mk)                      # the neck cell nearest its centroid
+        q = int(np.argmin((ii - ii.mean()) ** 2 + (jj - jj.mean()) ** 2))
+        c = (int(ii[q]) + sl[0].start, int(jj[q]) + sl[1].start)
+        out.append((c, 2 * float(T.d_water[c])))
+    return out
+
+
+def island_sites(T, add, ok_lo, ok_up, outlet):
+    """Islands-theme town sites: harbour towns by the natural deep harbours,
+    bay-head beach towns where a valley reaches a bay, isthmus towns on a
+    tombolo or neck, volcano-flank villages (islet villages: mass_villages)."""
+    for hb in T.harbours:                    # a town by the natural harbour (players build the port)
+        add("harbour", hb, SITES["harbour"][2], "by the natural deep-water harbour",
+            pref=np.exp(-T.d_harbour / 800) * np.exp(-T.d_sea / 500))
+    # beach towns: a valley (>= 1 km^2) reaching the head of a bay or cove,
+    # with some flat ground behind the beach
+    bay = ndimage.maximum_filter(T.bay, 2 * int(300 / DX) + 1)
+    encl, flat = T.disk("land", 1500), T.disk("flat4", 600)
+    q = outlet & (T.A >= 1.0) & T.main & ((bay >= 500) | (encl >= 0.5)) & (flat >= 0.15)
+    cells = np.argwhere(q)
+    if len(cells):
+        val = T.A[q] ** 0.3 * (0.5 + encl[q]) * (0.3 + flat[q])
+        for c, v in nms(cells, val, 2000.0, 10):
+            add("beach", c, SITES["beach"][2] * min(1.25, (T.A[c] / 3) ** 0.2),
+                f"{T.A[c]:.1f} km^2 valley reaching a bay {bay[c] / 1000:.1f} km deep",
+                pref=np.exp(-T.d_sea / 700), size=SITES["beach"][3] * min(1.2, (T.A[c] / 3) ** 0.15))
+    for c, w in necks(T):                    # tombolos and isthmuses
+        if T.main[c]:
+            add("tombolo", c, SITES["tombolo"][2], f"on a {w:.0f} m wide neck joining two parts of the island",
+                ok=ok_up, pref=np.exp(-dist_to([c], T.h.shape) / 700))
+    if T.volcano.any():                      # villages on the volcano's lower slopes
+        d_v = edt(T.volcano)
+        for check in ("village", "village_r"):
+            ok = (village_mask(T, check == "village_r") & (d_v <= 800) & (T.h >= 25) & (T.h <= 450)
+                  & (T.d_water >= 150) & (T.zone != MESA))
+            cells = np.argwhere(ok)
+            if not len(cells):
+                continue
+            val = (1 - T.disk("rough4", TOWN["village"]["r_fp"])[ok]) * np.exp(-np.abs(T.h[ok] - 150) / 200)
+            got = sum(add("volcano", c, SITES["volcano"][2], f"lower slopes of the volcano, h {T.h[c]:.0f} m", ok=ok,
+                          check=check) for c, _ in nms(cells, val, 2500.0, 3))
+            if got:
+                break
+
+
+def mass_villages(T, sites, add):
+    """Villages on the town landmasses other than the main one that have no
+    town site: islet fishing villages, and on a bigger island too rough for
+    a town a fishing village by the shore (or an upland village inland)."""
+    have = {int(T.mass_lab[s["ij"]]) for s in sites}
+    rough = 1 - T.disk("rough4", TOWN["village"]["r_fp"])
+    for k, ms in T.masses.items():
+        if ms["kind"] == "main" or k in have:
+            continue
+        on = T.mass_lab == k
+        for check in ("village", "village_r"):
+            ok = village_mask(T, check == "village_r") & on & (T.d_water >= TOWN["shore"])
+            cells = np.argwhere(ok)
+            if not len(cells):
+                continue
+            val = (np.exp(-T.d_sea / 800) * rough)[ok]
+            got = 0
+            for c, _ in nms(cells, val, 2500.0, 1 if ms["kind"] == "islet" else 3):
+                kind = "islet" if ms["kind"] == "islet" else "fishing" if T.d_sea[c] <= 800 else "village"
+                got += add(kind, c, SITES[kind][2] * min(1.2, ms["km2"] ** 0.2) if kind == "islet" else SITES[kind][2],
+                           f"{ms['km2']:.1f} km^2 {'islet' if kind == 'islet' else 'island, too rough for a town'}",
+                           ok=ok, check=check)
+            if got:
+                break
 
 
 def pick(score, n, spacing, accept, repel=0.0, tries=400):
@@ -1543,6 +1852,8 @@ def pick(score, n, spacing, accept, repel=0.0, tries=400):
 
 TYPE_ORDER = ["estuary", "delta", "mouth", "islands", "basin", "karst", "gateway", "confluence", "valley",
               "bayhead", "cove"]
+TYPE_ORDER_ISL = ["harbour", "beach", "tombolo", "islands", "basin", "gateway", "valley", "bayhead", "volcano",
+                  "islet", "cove", "fishing"]
 
 
 class TownPicker:
@@ -1553,7 +1864,11 @@ class TownPicker:
     neighbour are skipped). Among the next few candidates the one adding the
     fewest low-bank / long water crossings wins. Spacing >= TOWN spacing,
     relaxed to min_spacing when short of sites. gap_fill() later adds small
-    towns in land still free (after the industries are placed)."""
+    towns in land still free (after the industries are placed). Several
+    town landmasses: each gets its best site that fits after the type pass;
+    MST edges between landmasses are sea links (skipped by the editor), and
+    a site that makes the MST link two towns of one landmass across the sea
+    (an extra sea link: mst_split) does not fit."""
 
     def __init__(self, T, R, sites, avoid=()):
         self.T, self.R, self.sites, self.avoid = T, R, sites, list(avoid)
@@ -1563,22 +1878,30 @@ class TownPicker:
         return (all(cdist(s["ij"], t["ij"]) >= sp for t in sel)
                 and all(cdist(s["ij"], a) >= 1300.0 for a in self.avoid))
 
-    @staticmethod
-    def eff(s, sel):
+    def eff(self, s, sel):
         same = sum(t["kind"] == s["kind"] for t in sel)
         dn = min((cdist(s["ij"], t["ij"]) for t in sel), default=9e9)
-        return s["prio"] * 0.78 ** same * (0.55 + 0.45 * min(1.0, dn / 5000.0))
+        e = s["prio"] * 0.78 ** same * (0.55 + 0.45 * min(1.0, dn / 5000.0))
+        M = self.T.masses
+        if len(M) > 1:                       # share the towns out by land: damp a landmass past 1.5 x its share
+            k = int(self.T.mass_lab[s["ij"]])
+            have = sum(int(self.T.mass_lab[t["ij"]]) == k for t in sel)
+            if k in M and have + 1 > 1.5 * M[k]["km2"] / sum(m["km2"] for m in M.values()) * (len(sel) + 1) + 1:
+                e *= 0.5
+        return e
 
     def check(self, a, b):
         key = (min(a["id"], b["id"]), max(a["id"], b["id"]))
         if key not in self.cache:
-            self.cache[key] = edge_check(self.T, self.R, a["ij"], b["ij"])
+            self.cache[key] = link_check(self.T, self.R, a["ij"], b["ij"])
         return self.cache[key]
 
     def evaluate(self, sel):
+        """(failing road edges + extra sea links, warnings), edges, checks."""
         edges = prim_mst([s["ij"] for s in sel])
         res = [self.check(sel[a], sel[b]) for a, b in edges]
-        return (sum(not r["ok"] for r in res), sum(r["warn"] for r in res)), edges, res
+        bad = sum(not r["ok"] and not r.get("sea") for r in res) + mst_split(self.T, [s["ij"] for s in sel], res)
+        return (bad, sum(r["warn"] for r in res)), edges, res
 
     def fits(self, s):
         return self.evaluate(self.chosen + [s])[0][0] == 0
@@ -1606,9 +1929,21 @@ class TownPicker:
             if self.chosen:
                 log(f"  towns: spacing relaxed to {sp:.0f} m")
             else:
-                for kind in TYPE_ORDER + ["islands"] * 3:
+                T = self.T
+                for kind in (TYPE_ORDER_ISL if T.theme == "islands" else TYPE_ORDER) + ["islands"] * 3:
                     cs = sorted((s for s in self.sites if s["kind"] == kind and s not in self.chosen
                                  and self.free(s, self.chosen, sp)), key=lambda s: -s["prio"])[:3]
+                    for s in cs:
+                        if len(self.chosen) < n and self.fits(s):
+                            self.chosen.append(s)
+                            break
+                # every town landmass (islets apart: they compete by priority) gets a town
+                for k in sorted((k for k in T.masses if T.masses[k]["kind"] != "islet" and len(T.masses) > 1),
+                                key=lambda k: -T.masses[k]["km2"]):
+                    if any(T.mass_lab[s["ij"]] == k for s in self.chosen):
+                        continue
+                    cs = sorted((s for s in self.sites if T.mass_lab[s["ij"]] == k and s not in self.chosen
+                                 and self.free(s, self.chosen, sp)), key=lambda s: -self.eff(s, self.chosen))[:6]
                     for s in cs:
                         if len(self.chosen) < n and self.fits(s):
                             self.chosen.append(s)
@@ -1682,7 +2017,8 @@ class TownPicker:
                                 lambda i, j: not site_check(T, *T.xy(i, j), "town", check)[1], tries=150)
                 added = False
                 for c in picks:
-                    where = "upper course" if T.d_chan[c] <= 300 else "mountain shelf"
+                    where = (("upper valley" if T.theme == "islands" else "upper course") if T.d_chan[c] <= 300
+                             else "mountain shelf")
                     s = dict(kind="village", ij=c, anchor=c, prio=0.4, size=V["size"], q=float(shelf[c]),
                              check=check, id=len(self.sites), gapfill=True,
                              note=f"{where}, h {T.h[c]:.0f} m, {T.d_sea[c] / 1000:.1f} km from the sea"
@@ -1707,8 +2043,7 @@ class TownPicker:
                 f"{TOWN['min_spacing'] / 1000:.1f} km apart (footprint {TOWN['r_fp']:.0f} m)")
 
     def result(self):
-        edges = prim_mst([s["ij"] for s in self.chosen])
-        return edges, [edge_check(self.T, self.R, self.chosen[a]["ij"], self.chosen[b]["ij"]) for a, b in edges]
+        return mst_checks(self.T, self.R, [s["ij"] for s in self.chosen])
 
 
 def label_island_towns(T, chosen):
@@ -1742,16 +2077,17 @@ def make_towns(T, chosen, rng, names=None):
         x, y = T.xy(*s["ij"])
         towns.append(dict(ij=s["ij"], x=x, y=y, size=[round(float(v), 2) for v in sf], kind=s["kind"],
                           note=s["note"], coastal=bool(T.d_sea[s["ij"]] < 2000), check=s.get("check", "")))
+    major0, names0, spare = NAME_SETS.get(T.theme, NAME_SETS["ria_coast"])
     if names is None:
-        pool = list(dict.fromkeys(NAMES))
+        pool = list(dict.fromkeys(names0))
         rng.shuffle(pool)
-        names = (pool, list(MAJOR))
+        names = (pool, list(major0))
     pool, major = names
     for k, t in enumerate(sorted(towns, key=lambda t: -sum(t["size"]))):
         if sum(t["size"]) / 3 >= 1.8 and major:
             t["name"] = major.pop(0)
         else:
-            t["name"] = pool.pop() if pool else major.pop(0) if major else f"Xincun {k}"
+            t["name"] = pool.pop() if pool else major.pop(0) if major else f"{spare} {k}"
     return towns, names
 
 
@@ -1793,10 +2129,34 @@ def demand_needs(T, towns, rng, economy):
                     if c == "vegetables" else 1.0
                 w.append(pot * bias * (1 + top - count.get(c, 0)) ** 2 * float(np.exp(rng.normal(0, 0.15))))
             c = opts[int(np.argmax(w))]
-            if cat == "com" and t["kind"] == "islands" and "fish" in opts:
+            if cat == "com" and t["kind"] in ("islands", "islet", "fishing") and "fish" in opts:
                 c = "fish"
             count[c] = count.get(c, 0) + 1
             t["needs"][cat] = c
+    return count
+
+
+def reassign_needs(towns, have, economy, supply):
+    """Demand mode, after placement: a town need whose producer found no
+    site (rough island terrain) goes to the nearest-supplied tier-0 cargo of
+    the same category whose producer is placed - the game only gives
+    available cargo (isCargoAvailable) - or is dropped. Returns the counts."""
+    for t in towns:
+        for cat, c in list(t["needs"].items()):
+            if TOWN_CARGOS[c][2] in have:
+                continue
+            opts = [k for k, (lu, tier, src) in sorted(TOWN_CARGOS.items()) if lu == cat and tier == 0
+                    and src in have and k in ECON_REQ[economy] and k not in ECONOMY_HIDDEN[economy]]
+            new = min(opts, key=lambda k: supply(t, TOWN_CARGOS[k][2])) if opts else None
+            log(f"  {t['name']}: need {c} has no {TOWN_CARGOS[c][2]} on the map -> " + (new or "none"))
+            if new:
+                t["needs"][cat] = new
+            else:
+                del t["needs"][cat]
+    count = {}
+    for t in towns:
+        for c in t["needs"].values():
+            count[c] = count.get(c, 0) + 1
     return count
 
 
@@ -2185,8 +2545,9 @@ class Placer:
 
     def link_weight(self, group, lv):
         """Route pull towards a group of inputs; sites where the route is
-        > CHAIN_FLAG x straight (across the range or a bay) are damped
-        (excluded at level 0-1 when the group is reachable at all)."""
+        > CHAIN_FLAG x straight (across the range or a bay), or by ship
+        from a land input on another landmass, are damped (excluded at
+        level 0-1)."""
         T = self.T
         land, water = self.members(group)
         if not land and not water:
@@ -2198,6 +2559,9 @@ class Placer:
             ii, jj = np.indices(T.h.shape)
             straight = np.maximum(np.hypot(ii - mi, jj - mj) * DX, 1.0)
             far = (member < 0) | (L > CHAIN_FLAG * straight)
+            if self.R.ship:                  # across the sea from a land input: like across the range
+                lab_m = T.mass_lab[mi, mj]
+                far |= (member >= 0) & (lab_m > 0) & (lab_m != T.mass_lab)
             fin = np.isfinite(cost)
             self._links[key] = (np.where(fin, chain_w(np.where(fin, cost, 0.0)), -1.0).astype(np.float32), far, cost)
         w0, far, cost = self._links[key]
@@ -2345,7 +2709,8 @@ def make_room(T, picker, P, towns, counts):
         nonlocal towns
         spec = INDUSTRIES[tag]
         land = np.isfinite(RULES[spec["rule"]](T, spec, 3)) & (np.asarray(zone_weight(T, spec["rule"])) > 0)
-        fills = [s for s in picker.chosen if s.get("gapfill")]
+        fills = [s for s in picker.chosen if s.get("gapfill")           # (never a landmass's only town)
+                 and sum(T.mass_lab[t["ij"]] == T.mass_lab[s["ij"]] for t in picker.chosen) > 1]
         fills.sort(key=lambda s: -float(land[window(T.h.shape, *s["ij"], int(1300 / DX))[0]].mean()))
         for s in fills[:2]:
             rest = [c for c in picker.chosen if c is not s]
@@ -2574,6 +2939,64 @@ def fmt_regions(rc):
                      f"{'s' if x['n'] != 1 else ''}, {x['share'] * 100:.0f}% served" for x in rc)
 
 
+def islet_served(T, isl, industries):
+    """An islet has a reason to go: an industry on it, or water industries
+    within 1.5 km of it."""
+    d = None
+    for it in industries:
+        if isl["mask"][it["ij"]]:
+            return True
+        if INDUSTRIES[it["tag"]]["water"]:
+            d = edt(isl["mask"]) if d is None else d
+            if d[it["ij"]] <= 1500:
+                return True
+    return False
+
+
+def islet_sites(T, P, usable, added):
+    """Islands theme: islets without a town (>= ISLET_SITE_KM2, largest
+    first; an island too rough for a town, e.g. a steep volcano, counts too)
+    get island industries reached by ship, 1 + 1 per 10 km^2, up to
+    ISLET_MAX in all: a resource with a consumer on the map (forest, quarry,
+    plantation, mines; the types least used so far first), else a quarry;
+    an islet under 2 km^2 with water industries within 1.5 km is served
+    already. Where no land site fits, fishing grounds off it (when fish is
+    wanted)."""
+    n, used = 0, {}
+    for isl in T.islets:
+        placed = [dict(tag=t, ij=p[:2]) for t, v in P.placed.items() for p in v]
+        on = sum(bool(isl["mask"][it["ij"]]) for it in placed)
+        if on or isl["km2"] < 2.0 and islet_served(T, isl, placed):
+            continue
+        d = edt(isl["mask"])
+        for _ in range(1 + int(isl["km2"] // 10)):
+            if n >= ISLET_MAX:
+                return
+            land = sorted(usable(ISLET_TYPES) or ["quarry"], key=lambda t: used.get(t, 0))   # (stable: usable order)
+            fish = ["fishing_grounds"] if P.placed["fishing_grounds"] and not on else []
+            got = None
+            for t in land + fish:
+                water = INDUSTRIES[t]["water"]
+                if water and islet_served(T, isl, [dict(tag=k, ij=p[:2]) for k, v in P.placed.items() for p in v]):
+                    break
+                near = np.where(d <= 2000, np.exp(-(d / 1000) ** 2), 0.0) if water else isl["mask"].astype(float)
+                if P.place(t, 1, near=near, quiet=True, site="" if water else "island"):
+                    got = t
+                    break
+            if got is None:
+                break
+            c = P.placed[got][-1][:2]
+            added.append((got, c, "islet"))
+            water = INDUSTRIES[got]["water"]
+            log(f"  {'island' if isl['km2'] >= MASS_KM2 else 'islet'} {isl['km2']:.1f} km^2 without a town: +{got} "
+                f"{'off it' if water else 'on it'} at {T.xy(*c)}")
+            n += 1
+            on += not water
+            used[got] = used.get(got, 0) + 1
+            if water:
+                break
+
+
 def fill_coverage(T, P, towns):
     """Reasons to go everywhere: (1) a quarry on an island of each karst
     archipelago if one is big and flat enough; (2) resource industries in
@@ -2594,6 +3017,7 @@ def fill_coverage(T, P, towns):
             c = P.placed["quarry"][-1][:2]
             added.append(("quarry", c, "karst islands"))
             log(f"  karst islands ({arch['n']}): +quarry on an island at {T.xy(*c)}")
+    islet_sites(T, P, usable, added)
     budget = MAX_FILL + len(T.archipelagos) + (P.fill_extra if hasattr(P, "fill_extra") else 0)
     if getattr(P, "fill_cap", None) is not None:
         budget = P.fill_cap
@@ -2684,7 +3108,8 @@ def chain_links(T, R, towns, industries):
         s = divmod(m, T.nc)
         tag = next(it["tag"] for t in group for it in by.get(t, []) if it["ij"] == s)
         D = cdist(s, c)
-        return dict(src=s, tag=tag, L=float(L[c]), D=D, ratio=float(L[c]) / max(D, 1.0))
+        ship = bool(T.mass_lab[s] and T.mass_lab[s] != T.mass_lab[c])
+        return dict(src=s, tag=tag, L=float(L[c]), D=D, ratio=float(L[c]) / max(D, 1.0), ship=ship)
 
     for it in industries:
         for g in INDUSTRIES[it["tag"]]["needs"]:
@@ -2701,14 +3126,15 @@ def chain_links(T, R, towns, industries):
 
 def log_links(links):
     log("\nchain links (route over the terrain: road grade <= 10 %, short bridges, range and hills dearer, "
-        f"ship + landing for water inputs; ratio > {CHAIN_FLAG} flagged)")
+        f"ship + landing for water inputs and between landmasses; ratio > {CHAIN_FLAG} flagged)")
     for ln in links:
         flag = "  <-- RATIO" if ln["ratio"] > CHAIN_FLAG else ""
         if ln["src"] is None:
             log(f"  {ln['dst']:<18} <- {ln['grp']:<28} NO ROUTE{flag}")
             continue
         log(f"  {ln['dst']:<18} <- {ln['tag'] if ln['kind'] == 'input' else ln['grp'] + ' (' + ln['tag'] + ')':<28}"
-            f" route {ln['L'] / 1000:5.1f} km, straight {ln['D'] / 1000:5.1f} km, ratio {ln['ratio']:4.2f}{flag}")
+            f" route {ln['L'] / 1000:5.1f} km, straight {ln['D'] / 1000:5.1f} km, ratio {ln['ratio']:4.2f}{flag}"
+            + ("  (by ship from another landmass)" if ln.get("ship") else ""))
     inp = [ln for ln in links if ln["kind"] == "input" and ln["src"] is not None]
     if inp:
         Ls = np.array([ln["L"] for ln in inp]) / 1000
@@ -2721,18 +3147,43 @@ def log_mst(towns, edges, res):
         f"<= {ROUTE['ratio']} x straight + {ROUTE['slack'] / 1000:.0f} km (grade <= {ROUTE['grade'] * 100:.0f} %, "
         f"bridges <= {ROUTE['bridge']:.0f} m); with > {ROUTE['water_run']:.0f} m of water on the straight line the "
         f"road must stay within x{ROUTE['detour']} + 200 m (a short bridge near the line)")
-    for (a, b), r in zip(edges, res):
+    w = max([10] + [len(t["name"]) for t in towns])
+    road = [(e, r) for e, r in zip(edges, res) if not r.get("sea")]
+    for (a, b), r in road:
         st = "ok" if r["ok"] else "FAIL: " + "; ".join(r["why"])
         if r["ok"] and r["warn"]:
             st += (" (water on the line, bridged close by)" if r["water"] > ROUTE["water_run"]
                    else " (low banks < 2 m at a crossing)")
-        log(f"  {towns[a]['name']:>10} - {towns[b]['name']:<10} {r['D'] / 1000:5.2f} km, water run "
+        log(f"  {towns[a]['name']:>{w}} - {towns[b]['name']:<{w}} {r['D'] / 1000:5.2f} km, water run "
             f"{r['water']:4.0f} m, route {r['L'] / 1000:5.2f} km (x{r['ratio']:.2f})"
             + (f", bridge {r['bridge']:.0f} m" if r["bridge"] else "") + f"  {st}")
-    ok = sum(r["ok"] for r in res)
-    if res:
-        log(f"  {ok}/{len(res)} edges pass; longest water run {max(r['water'] for r in res):.0f} m, "
-            f"route ratio max {max(r['ratio'] for r in res):.2f}")
+    ok = sum(r["ok"] for _, r in road)
+    if road:
+        log(f"  {ok}/{len(road)} {'road ' if len(road) < len(res) else ''}edges pass; longest water run "
+            f"{max(r['water'] for _, r in road):.0f} m, route ratio max {max(r['ratio'] for _, r in road):.2f}")
+    sea = [(e, r) for e, r in zip(edges, res) if r.get("sea")]
+    if sea:
+        log(f"  sea links (towns on different landmasses: the editor finds no road and skips the edge, "
+            f"'NOT connected'; ships and ferries serve them): {len(sea)}")
+        for (a, b), r in sea:
+            log(f"  {towns[a]['name']:>{w}} ~ {towns[b]['name']:<{w}} {r['D'] / 1000:5.2f} km, "
+                f"{r['water']:4.0f} m of sea on the line")
+
+
+def log_masses(T, towns, res):
+    """Towns per landmass and whether each landmass's towns are connected
+    through its own street MST edges."""
+    if len({int(T.mass_lab[t["ij"]]) for t in towns}) < 2 and len(T.masses) < 2:
+        return
+    split = mst_split(T, [t["ij"] for t in towns], res)
+    log(f"\nlandmasses (land joined by bridges <= {BRIDGE:.0f} m): {len(T.masses)} with towns; "
+        + ("each landmass's towns connected by its own street edges" if not split else
+           f"{split} extra sea link(s) - a landmass's towns are split"))
+    for k, ms in sorted(T.masses.items(), key=lambda kv: -kv[1]["km2"]):
+        on = [t for t in towns if T.mass_lab[t["ij"]] == k]
+        log(f"  {ms['kind']:<6} {ms['km2']:6.1f} km^2: {len(on):>2} towns ({', '.join(t['name'] for t in on)})")
+    rest = ~T.wet & ~T.main
+    log(f"  island land without towns: {rest.sum() * DX * DX / 1e6:.1f} km^2")
 
 
 # --------------------------------------------------------------------------
@@ -2818,6 +3269,17 @@ def draw_marker(d, x, y, kind, colour, r):
         d.polygon([(x, y - r - 3), (x + r + 2, y + r), (x - r - 2, y + r)], fill=colour, outline=ol, width=2)
 
 
+def dashed(d, a, b, fill, width, on=16, off=10):
+    """Dashed line from a to b (screen px)."""
+    L = math.dist(a, b)
+    t = 0.0
+    while t < L:
+        t1 = min(L, t + on)
+        d.line([(a[0] + (b[0] - a[0]) * t / L, a[1] + (b[1] - a[1]) * t / L),
+                (a[0] + (b[0] - a[0]) * t1 / L, a[1] + (b[1] - a[1]) * t1 / L)], fill=fill, width=width)
+        t += on + off
+
+
 PLATEAU_RING = (255, 140, 0)
 ISLAND_RING = (0, 230, 255)
 EDGE_OK, EDGE_WARN, EDGE_BAD = (255, 255, 255), (255, 200, 0), (255, 40, 40)
@@ -2833,7 +3295,10 @@ def render(T, towns, industries, path, title, edges=(), res=(), links=(), cov=No
     step = max(1, math.ceil((T.n - 1) / 2048))           # preview <= ~2049 px
     rgb = colorize(T.hf[::step, ::step], PX_FINE * step).astype(np.float32)
     if cov is not None:                                   # dead zones
-        dz = (cov["d"] > COVER_R) & T.main
+        land = T.main.copy()
+        for isl in T.islets if T.theme == "islands" else ():      # (islands theme: islets too)
+            land |= isl["mask"]
+        dz = (cov["d"] > COVER_R) & land
         dz = np.repeat(np.repeat(dz, C // step if C >= step else 1, 0), C // step if C >= step else 1, 1)
         dz = dz[:rgb.shape[0], :rgb.shape[1]]
         pad = np.zeros(rgb.shape[:2], bool)
@@ -2851,8 +3316,10 @@ def render(T, towns, industries, path, title, edges=(), res=(), links=(), cov=No
         rows.append(("island site", "island"))
     kinds = list(dict.fromkeys(t["kind"] for t in towns))
     rows2 = [(f"{SITES[k][1]} {SITES[k][0]}", "site:" + k) for k in SITES if k in kinds]
-    rows2 += [("street MST ok", "e:ok"), ("ok, water / low-bank crossing", "e:warn"), ("fails", "e:bad"),
-              ("road route", "e:route"),
+    rows2 += [("street MST ok", "e:ok"), ("ok, water / low-bank crossing", "e:warn"), ("fails", "e:bad")]
+    if any(r.get("sea") for r in res):
+        rows2.append(("sea link (ships)", "e:sea"))
+    rows2 += [("road route", "e:route"),
               ("chain link", "e:chain"), (f"> {COVER_R / 1000:.1f} km from anything", "e:dead")]
     lines, x = [[]], 14
     for group in (rows, rows2):
@@ -2896,6 +3363,9 @@ def render(T, towns, industries, path, title, edges=(), res=(), links=(), cov=No
         col = INDUSTRIES[ln["dst"]]["colour"] if ln["dst"] in INDUSTRIES else (255, 255, 255)
         d.line([pxc(ln["src"]), pxc(ln["dst_ij"])], fill=tuple(col) + (150,), width=2)
     for (a, b), r in zip(edges, res):
+        if r.get("sea"):
+            dashed(d, px(towns[a]["x"], towns[a]["y"]), px(towns[b]["x"], towns[b]["y"]), SEA_LINK + (230,), 4)
+            continue
         if r["path"]:
             d.line([pxc(c) for c in r["path"][::3]] + [pxc(r["path"][-1])], fill=(255, 255, 255, 110), width=2)
         col = EDGE_BAD if not r["ok"] else EDGE_WARN if r["warn"] else EDGE_OK
@@ -2943,6 +3413,8 @@ def render(T, towns, industries, path, title, edges=(), res=(), links=(), cov=No
                 e = tag[2:]
                 if e == "dead":
                     d.rectangle([x, y - 8, x + 18, y + 8], fill=(150, 60, 50))
+                elif e == "sea":
+                    dashed(d, (x, y), (x + 20, y), SEA_LINK, 4, 6, 4)
                 else:
                     col, wd = {"ok": (EDGE_OK, 4), "warn": (EDGE_WARN, 4), "bad": (EDGE_BAD, 4),
                                "route": ((170, 170, 170), 2), "chain": ((240, 180, 40), 2)}[e]
@@ -3018,8 +3490,12 @@ def validate(T, towns, industries, res, approach, spawn_ok=False):
                 errors.append(f"town {t['name']} (size {sum(t['size']) / 3:.1f}) starts with tier-"
                               f"{TOWN_CARGOS[c][1]} need {c}")
     for r in res:
-        if not r["ok"]:
+        if not r["ok"] and not r.get("sea"):
             errors.append("street MST edge fails: " + "; ".join(r["why"]))
+    split = mst_split(T, [t["ij"] for t in towns], res)
+    if split:
+        errors.append(f"{split} extra sea link(s) in the street MST: a landmass's towns are not connected through "
+                      "its own edges")
     return rows, errors, warns
 
 
@@ -3051,11 +3527,13 @@ def summary(rows, towns, industries):
 
 
 def log_towns(T, towns):
-    log(f"\n{'town':<11}{'site type':<19}{'size':>5}  {'h m':>5}  {'sea km':>6}  {'province':<8}  "
+    w = max([11] + [len(t["name"]) + 1 for t in towns])
+    v = max([19] + [len(SITES[t["kind"]][0]) + 1 for t in towns])
+    log(f"\n{'town':<{w}}{'site type':<{v}}{'size':>5}  {'h m':>5}  {'sea km':>6}  {'province':<8}  "
         f"{'needs (com + ind)':<20}  why")
     for t in sorted(towns, key=lambda t: -sum(t["size"])):
         needs = " + ".join(t.get("needs", {}).values())
-        log(f"{t['name']:<11}{SITES[t['kind']][0]:<19}{sum(t['size']) / 3:>5.1f}  {T.h[t['ij']]:>5.0f}  "
+        log(f"{t['name']:<{w}}{SITES[t['kind']][0]:<{v}}{sum(t['size']) / 3:>5.1f}  {T.h[t['ij']]:>5.0f}  "
             f"{T.d_sea[t['ij']] / 1000:>6.1f}  {ZONE_NAMES.get(int(T.zone[t['ij']]), '-'):<8}  {needs:<20}  "
             f"{t['note']}")
 
@@ -3135,19 +3613,31 @@ def main():
         f"sea {T.sea.mean() * 100:.0f}%, river water {T.river.sum() * DX * DX / 1e6:.2f} km^2, "
         f"flat land {T.flat.mean() * 100:.0f}%, deep harbours {len(T.harbours)}")
     log(f"  provinces (km^2): {zs}  [{time.time() - T0:.1f} s]")
+    if T.theme != "ria_coast" or len(T.masses) > 1:
+        log(f"  theme {T.theme}; town landmasses: "
+            + ", ".join(f"{m['kind']} {m['km2']:.1f} km^2" for m in sorted(T.masses.values(), key=lambda m: -m["km2"]))
+            + f"; other land {(~T.wet & ~T.main).sum() * DX * DX / 1e6:.1f} km^2"
+            + (f", {len(T.islets)} islets >= {ISLET_SITE_KM2} km^2" if T.theme == "islands" else "")
+            + (", volcano layer" if T.volcano.any() else "") + ("; chain routes ship between landmasses"
+                                                                 if R.ship else ""))
 
     if args.check:
         towns, industries = read_lua(T, args.check)
+        T.keep_masses({int(T.mass_lab[t["ij"]]) for t in towns})
+        for it in industries:                # land industries off the town landmasses: island sites (ship)
+            if not INDUSTRIES[it["tag"]]["water"] and not T.main[it["ij"]]:
+                it["site"] = "island"
         log(f"\nchecking {args.check}: {len(towns)} towns, {len(industries)} industries; {nn_stats(towns)}")
-        edges = prim_mst([t["ij"] for t in towns])
-        res = [edge_check(T, R, towns[a]["ij"], towns[b]["ij"]) for a, b in edges]
+        edges, res = mst_checks(T, R, [t["ij"] for t in towns])
         log_mst(towns, edges, res)
+        log_masses(T, towns, res)
         links = chain_links(T, R, towns, industries)
         log_links([ln for ln in links if ln["kind"] == "input"])
         cov = coverage(T, towns, industries)
         log("\ncoverage: " + fmt_cov(cov) + "\n  hill regions: " + fmt_regions(region_cover(T, towns, industries)))
         P = Placer(T, R, towns, rng)
-        bad = [it for it in industries if not INDUSTRIES[it["tag"]]["water"] and not P.approach[it["ij"]]]
+        bad = [it for it in industries if not INDUSTRIES[it["tag"]]["water"] and it["site"] != "island"
+               and not P.approach[it["ij"]]]
         log(f"industries without a road approach to a town: {len(bad)}"
             + "".join(f"\n  {it['tag']} ({it['x']:.0f}, {it['y']:.0f})" for it in bad))
         png = f"{out}_check.png"
@@ -3170,6 +3660,8 @@ def main():
     n_geo = len(picker.chosen)
     picker.gap_fill(n_towns, (), 1300.0)
     label_island_towns(T, picker.chosen)
+    for g in T.keep_masses({int(T.mass_lab[s["ij"]]) for s in picker.chosen}):
+        log(f"  {g['kind']} landmass {g['km2']:.1f} km^2 got no town: island land (ship-served sites)")
     towns, names = make_towns(T, picker.chosen, rng)
     log(f"towns: {n_geo} at geographic sites + {len(towns) - n_geo} small towns on land still free (gap fill); "
         f"{nn_stats(towns)}  [{time.time() - T0:.1f} s]")
@@ -3208,10 +3700,13 @@ def main():
     def supply_or_inputs(t, tag):
         if tag in have:
             return supply(t, tag)
-        return max(supply(t, k) for g in INDUSTRIES[tag]["needs"] for k in g if k in have)  # inputs of a future plant
+        return max((supply(t, k) for g in INDUSTRIES[tag]["needs"] for k in g if k in have),  # inputs of a future
+                   default=float("inf"))                                                    # plant
     if mode != "demand":
         need_count = town_needs(towns, have, rng, args.economy, supply_or_inputs,
                                 None if mode == "all" else (lambda tag: can_spawn(tag, have)), mode == "all")
+    else:
+        need_count = reassign_needs(towns, have, args.economy, supply)
     waiting = sorted({TOWN_CARGOS[c][2] for t in towns for c in t["needs"].values() if TOWN_CARGOS[c][2] not in have})
     log("town needs at the start (game: 1 commercial + 1 industrial each, tier 0"
         + (", tier 1 allowed for cities" if mode == "all" else "") + "): "
@@ -3221,6 +3716,13 @@ def main():
     log_towns(T, towns)
     log_names(industries)
     log_mst(towns, edges, res)
+    log_masses(T, towns, res)
+    if T.islets:
+        served = [islet_served(T, isl, industries) for isl in T.islets]
+        log(f"islets >= {ISLET_SITE_KM2} km^2 without a town: {sum(served)}/{len(served)} with a reason to go "
+            "(an industry on it or water industries within 1.5 km)"
+            + "".join(f"\n  not served: {isl['km2']:.2f} km^2 at {T.xy(*isl['centre'])}"
+                      for isl, s in zip(T.islets, served) if not s))
     links = chain_links(T, R, towns, industries)
     log_links(links)
 
@@ -3228,10 +3730,12 @@ def main():
     with open(lua, "w", newline="") as f:
         f.write(lua_text(industries, towns))
     png = f"{out}_placement.png"
+    n_sea = sum(bool(r.get("sea")) for r in res)
     title = (f"{Path(args.map).name}  seed {args.seed}, {mode} industries: {len(towns)} towns, {len(industries)} "
              f"industries; street MST "
-             f"{sum(r['ok'] for r in res)}/{len(res)} edges pass; {cov['share'] * 100:.0f}% of land within "
-             f"{COVER_R / 1000:.1f} km of a town or industry")
+             f"{sum(r['ok'] for r in res)}/{len(res) - n_sea} {'road ' if n_sea else ''}edges pass"
+             + (f" + {n_sea} sea link{'s' if n_sea > 1 else ''}" if n_sea else "")
+             + f"; {cov['share'] * 100:.0f}% of land within {COVER_R / 1000:.1f} km of a town or industry")
     render(T, towns, industries, png, title, edges, res, links, cov, sites if args.debug else ())
 
     rows, errors, warns = validate(T, towns, industries, res, P.approach, spawn_ok=mode not in ("all", "demand"))
@@ -3249,7 +3753,8 @@ def main():
         sys.exit(1)
     log("validation OK: every site passes its 4 m check (water industries on open water with their "
         "clearance, land ones on dry, road-connected land with their slope rules), spacing kept, every "
-        "street MST edge buildable, every input chain and town need supplied")
+        "street MST edge buildable" + (" (sea links apart; each landmass's towns connected)" if n_sea else "")
+        + ", every input chain and town need supplied")
 
 
 if __name__ == "__main__":
