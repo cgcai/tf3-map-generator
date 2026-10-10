@@ -7,17 +7,19 @@ from landforms that occur together on SE Asian islands:
   ridge): off-centre, with a steep windward side (headlands, pocket plains
   in its bays, a coastal strip near an open end) and a broad leeward side
   (coastal strand plain, alluvial basins between granite massifs, as on
-  Koh Samui or Phuket); the crest stays high, has 0-2 high passes, and at
-  one or both ends drops to a lowland gap, the way round;
+  Koh Samui or Phuket); the crest stays high and continuous (its saddles
+  are whatever the landscape evolution makes: no designed passes), and
+  either runs out to headlands at both ends or (isl_ridge_open) drops at
+  one end to a lowland gap, the way round;
 - other islands of one landform each, standing off-centre on a flat apron
   (beach-ridge plain) on their sheltered side: a second granite island
   (Koh Tao, Lamma), granite islets (domes or ridges with several summits),
   each with a site for a village or industry (a terrace where it has no
   flat land), a limestone plateau island (Nusa Penida: a tilted tableland
   with rolling karst, dry valleys and dolines, sea cliffs on its high side,
-  dissected spurs on its low side), sand tombolos and a broad isthmus (Koh
-  Nang Yuan, Phi Phi Don); channels of at least isl_channel_min to the main
-  island;
+  dissected spurs on its low side), broad tombolo isthmuses (Koh Nang
+  Yuan, Phi Phi Don); channels of at least isl_channel_min to the main
+  island; every island at least isl_edge_keep from the map edges;
 - sea karst in the most sheltered bay (Phang Nga, El Nido): sheer limestone
   stacks and pinnacle groups and a limestone island ringed round a lagoon
   open to the sea (Koh Hong); coral cays (one to three, wooded or bare,
@@ -26,18 +28,17 @@ from landforms that occur together on SE Asian islands:
 - optionally (isl_volcano) a compact stratovolcano with a lava-fan apron,
   joined by a saddle (Camiguin) or across a deep strait (Banda Api).
 
-Pipeline (generate): layout (passes where hill country is widest on both
-sides) -> landscape evolution graded to the paleo coast -> sea-level rise
+Pipeline (generate): layout (the way round drawn on its own stream) ->
+landscape evolution graded to the paleo coast -> sea-level rise
 to the target water share (the volcano to come counts as land) -> inlet
 infill (strand plain, bay-head plains, narrow arms and closed-off water
 silted up) -> volcano placed -> evolution after the rise (fills held) ->
-relief raise -> ridge kept a barrier of moderate height and the passes'
-cols set to ~230-255 m (ensure_ridge) -> pass approach valleys widened and
-cut down, their valley heads filled, to a gentle grade (pass_valleys) ->
+relief raise -> ridge kept a barrier of moderate height (ensure_ridge) ->
 the plateau island rebuilt as a tilted tableland (plateau_table) ->
-alluvial plains with fans, aprons and knolls (alluvial_fill) and the way
-round (ensure_route_round: strand plains built out along the coast until
-the lowland is one at a road's grade with the cols blocked) -> 4 m
+alluvial plains with a piedmont, swells, fans, knolls and dry channels
+(alluvial_fill) and, where there is one, the way round
+(ensure_route_round: strand plains built out along the coast until the
+lowland is one at a road's grade with the crest zone blocked) -> 4 m
 upsampling (hills through smooth displacements; + volcano) -> sea from the
 0 m contour -> plain texture -> rounded crests -> fine incision (hollows
 it fills get sloping floors on hillsides) -> craters -> tombolos -> a
@@ -45,7 +46,7 @@ terrace site on every other island (islet_pads) -> reef sea floor and
 harbours, pits filled -> beach faces (no step behind them) -> sea karst
 with a lagoon island, coral cays -> land floor, over-steep relief softened,
 slope cap -> land pits filled -> report (ridge_report, round_report,
-pass_crossings, pass_report, pad_report, plateau_report) and export. No
+crest_crossing, pad_report, plateau_report) and export. No
 rivers: nothing is carved below 0 m inland,
 and narrow drowned valleys (which read as rivers) are filled. No land
 tower karst and no Danxia (those belong to the South China ria coast).
@@ -68,6 +69,9 @@ from .noise import smoothstep, spectral_noise, white_noise
 from .render import colorize
 
 from .island_params import ISLAND_OVERRIDES, ISLAND_PARAMS  # noqa: F401  (the theme's parameters)
+
+
+RIDGE_LEVELS = ("no way round", "way round")   # zones["ridge"]["level"]: the way round at one end
 
 
 def _rng(seed, tag):
@@ -151,8 +155,9 @@ def make_island_layout(nc, rng, dxc, P, water=0.57):
     isl_edge_margin of sea round it) is divided along its long axis by a
     continuous ridge (Taiwan's Central Range, the Kowloon ridge): off-centre,
     so one side is steep (windward) and the other has a broad coastal plain;
-    it stays high over most of the island, has 0-2 passes, and at one or
-    both ends drops to a lowland gap so routes can go round. Granite hill
+    it stays high over most of the island (no designed passes) and runs out
+    to headlands at both ends or (the way round, isl_ridge_open) drops at
+    one end to a lowland gap. Granite hill
     massifs with lowland basins between them fill both sides. Around it: an
     optional stratovolcano (isl_volcano; joined by a saddle or across a
     strait), a second granite island with a plain on one side, an optional
@@ -160,14 +165,14 @@ def make_island_layout(nc, rng, dxc, P, water=0.57):
     granite islets. zones: hill, mtn (the ridge core), plat, karst, kd,
     s_c, dist_in, plain, spine, d_sp (m across the ridge line), main_land,
     sat_land, volcano (spec or None), plateau (spec or None), sats, main
-    (frame), ridge (ends, passes)."""
+    (frame), ridge (ends, level of the way round)."""
     side = (nc - 1) * dxc
     seeds = rng.integers(0, 2 ** 62, size=8)
     g = np.random.default_rng(seeds[0])              # geometry
     gn = np.random.default_rng(seeds[1])             # outline and zone noise
     gu = np.random.default_rng(seeds[2])             # uplift and rock noise
     gs = np.random.default_rng(seeds[3])             # other islands
-    gr = np.random.default_rng(seeds[5])             # ridge ends and passes
+    gr = np.random.default_rng(seeds[5])             # ridge ends
     gp = np.random.default_rng(seeds[6])             # plateau island
     gv = np.random.default_rng(seeds[7])             # variety of the other islands
     yy, xx = np.mgrid[0:nc, 0:nc].astype(np.float64)
@@ -371,7 +376,9 @@ def make_island_layout(nc, rng, dxc, P, water=0.57):
 
     pm = plateau["mask"] if plateau is not None else np.zeros((nc, nc), bool)
     ocean = ~(main_land | sat_land | pm)
-    ocean |= d_edge < 0.55 * margin
+    # (no land within isl_edge_keep of the edges after all: a wavy line,
+    # not a ruled one, where the land reaches that far)
+    ocean |= d_edge < np.maximum(0.55 * margin, P["isl_edge_keep"] + 50.0 + 60.0 * (1.0 + np.clip(nz, -1.0, 1.0)))
     land = ~ocean
     dist_in = ndimage.distance_transform_edt(land) * dxc
 
@@ -414,6 +421,17 @@ def make_island_layout(nc, rng, dxc, P, water=0.57):
     else:
         ends = (True, True) if gr.random() < P["ridge_both_open"] else \
             ((True, False) if gr.random() < 0.5 else (False, True))
+    # the way round (own stream: the rest of the map is the same either
+    # way): 0 none (the ridge runs out to headlands at both ends), 1 at one
+    # end (a lowland gap, joined by a strand plain); no designed passes,
+    # the crest's saddles are whatever the evolution makes
+    lr = np.random.default_rng([int(seeds[5]), 0x0BE7])
+    level = int(lr.integers(0, 2)) if int(P["isl_ridge_open"]) < 0 else min(int(P["isl_ridge_open"]), 1)
+    has_round = level == 1
+    if not has_round:
+        ends = (False, False)
+    elif not (ends[0] or ends[1]):
+        ends = (True, False) if lr.random() < 0.5 else (False, True)
     e_open = [gr.uniform(P["ridge_end_min"], P["ridge_end_max"]) for _ in range(2)]
     # the gap must lie where the island is: an open end stops at least
     # ridge_gap_min (share of the half-length) before the ridge line leaves
@@ -437,19 +455,15 @@ def make_island_layout(nc, rng, dxc, P, water=0.57):
     gnz = (spectral_noise(nc, gr, beta=3.0, lmax=4000 / dxc, lmin=1000 / dxc, pad=1.3)
            + 0.5 * spectral_noise(nc, gr, beta=2.6, lmax=1200 / dxc, lmin=300 / dxc, pad=1.3))
     endlow = np.zeros_like(a_n)
-    for side_open, e, x in ((ends[0], lo_end, -a_n), (ends[1], hi_end, a_n)):
+    tips = [gr.random() < P["ridge_tip_massif"] for _ in range(2)]
+    for side_open, e, x, tip in ((ends[0], lo_end, -a_n, tips[0]), (ends[1], hi_end, a_n, tips[1])):
         if not side_open:
             continue
         xx = x + 0.1 * gnz
         band = smoothstep(e + 0.06, e + 0.12, xx)
-        if gr.random() < P["ridge_tip_massif"]:
+        if tip:
             band *= 1.0 - smoothstep(e + 0.3, e + 0.38, xx)
         endlow = np.maximum(endlow, band)
-    # passes: 0-2 high saddles in the crest
-    u_p = gr.random()
-    n_pass = 0 if u_p < P["ridge_p0"] else (1 if u_p < P["ridge_p0"] + P["ridge_p1"] else 2)
-    # (candidates; chosen once the plains and basins are known, below)
-    pass_cands = [(gr.uniform(-lo_end + 0.15, hi_end - 0.15), gr.random()) for i in range(40)]
     sad = spectral_noise(nc, gn, beta=2.6, lmax=5000 / dxc, lmin=1500 / dxc, pad=1.3,
                          aniso=(phi + math.pi / 2, 2.5))
     saddle = 1.0 - P["isl_saddle_depth"] * smoothstep(-0.2, 1.2, sad)
@@ -506,37 +520,11 @@ def make_island_layout(nc, rng, dxc, P, water=0.57):
     hill = (np.maximum(smoothstep(q - 0.3, q + 0.3, hm), core) * (1.0 - plain) * (1.0 - endlow)
             * (1.0 - 0.85 * pocket) * main_land)
     hill = np.maximum(hill, np.where(sat_land, 1.0 - 0.9 * sat_plain, 0.0))
-    # the passes: where hill country reaches far on both sides of the ridge
-    # line (room for long approach valleys before the plains, basins or
-    # the coast), the narrower side counting
-    lowish = ~main_land | (plain > 0.5) | (hill < 0.5)
-
-    def room(ap):
-        am = ap * (L_lo if ap < 0 else L_hi)
-        sl = np.abs(a - am) < 250.0
-        r_ = []
-        for sd_ in (1.0, -1.0):
-            c_ = sl & lowish & (sd_ * d_sp > 0.0)
-            r_.append(float((sd_ * d_sp)[c_].min()) if c_.any() else 0.0)
-        return min(r_)
-    passes = []
-    for _, _, ap in sorted([(min(room(ap), P["pass_room"]), u_, ap) for ap, u_ in pass_cands], reverse=True):
-        if len(passes) >= n_pass:
-            break
-        if all(abs(ap - q) > 0.35 for q in passes):
-            passes.append(ap)
-    passes_m = [ap * (L_lo if ap < 0 else L_hi) for ap in passes]
-    passf = np.ones_like(a)
-    pass_h = np.ones_like(a)                          # the hill uplift round the ridge is lower there too
-    for am in passes_m:
-        gp_ = np.exp(-((a - am) / P["ridge_pass_w"]) ** 2)
-        passf *= 1.0 - P["ridge_pass_depth"] * gp_
-        pass_h *= 1.0 - P["ridge_pass_hill"] * gp_ * smoothstep(0.1, 0.5, across)
-    spine = across * along * saddle * passf * (1.0 - 0.6 * pocket) * (1.0 - ew)
+    spine = across * along * saddle * (1.0 - 0.6 * pocket) * (1.0 - ew)
     # lowland: its alluvial fill stands higher (alluvial_fill)
     low = np.clip(1.0 - hill, 0.0, 1.0) * (main_land | sat_land) * (1.0 - smoothstep(0.15, 0.4, spine))
     hn = spectral_noise(nc, gu, beta=2.6, lmax=5000 / dxc, lmin=1500 / dxc, pad=1.3)
-    U = (P["isl_u_low"] + (P["isl_u_hill"] - P["isl_u_low"]) * hill * pass_h * np.clip(1.0 + 0.35 * hn, 0.3, 2.0)
+    U = (P["isl_u_low"] + (P["isl_u_hill"] - P["isl_u_low"]) * hill * np.clip(1.0 + 0.35 * hn, 0.3, 2.0)
          + P["isl_u_spine"] * spine ** 1.5 * main_land + sat_u)
     if plateau is not None:
         # the limestone block: uplifted more on one side (the tilt); the
@@ -578,7 +566,8 @@ def make_island_layout(nc, rng, dxc, P, water=0.57):
              "endlow": endlow * main_land,
              "main_land": main_land, "sat_land": sat_land, "volcano": v, "plateau": plateau, "sats": sats,
              "main": dict(cx=float(cm[0]), cy=float(cm[1]), phi=phi, La=La, Lb=Lb, sig=sig, bend=m["bend"]),
-             "ridge": dict(ends=ends, lo_end=lo_end, hi_end=hi_end, passes=passes, passes_m=passes_m,
+             "ridge": dict(ends=ends, lo_end=lo_end, hi_end=hi_end,
+                           level=level, round=has_round,
                            lo_m=lo_end * L_lo, hi_m=hi_end * L_hi, L_lo=L_lo, L_hi=L_hi,
                            crest_max=float(gr.uniform(P["ridge_crest_max_min"], P["ridge_crest_max_max"])))}
     return ocean, U, K, h0, zones
@@ -738,13 +727,25 @@ def dolines(h, ocean, table, px, rng, P):
             continue
         R = rng.uniform(P["plateau_doline_r_min"], P["plateau_doline_r_max"])
         D = R * rng.uniform(0.15, 0.3)
-        w = int(1.6 * R / px) + 2
+        w = int(2.4 * R / px) + 2
         y0, y1, x0, x1 = max(0, cy - w), min(n, cy + w + 1), max(0, cx - w), min(n, cx + w + 1)
         Y, X = np.mgrid[y0:y1, x0:x1].astype(np.float64)
-        th = np.arctan2(Y - cy, X - cx)
-        irr = 1.0 + 0.18 * np.cos(2 * th + rng.uniform(0, 6.3)) + 0.1 * np.cos(3 * th + rng.uniform(0, 6.3))
-        r = np.hypot(Y - cy, X - cx) * px / (R * irr)
-        bowl = D * np.clip(1.0 - r * r, 0.0, None) ** 1.4
+        pn = spectral_noise(max(Y.shape), rng, beta=2.3, lmax=1.2 * R / px, lmin=12.0 / px)[:Y.shape[0], :Y.shape[1]]
+        # one to three merged hollows (a compound doline, an uvala), each
+        # lobed, with a noisy rim and a soil-floored bottom
+        bowl = np.zeros(Y.shape)
+        for k in range(int(rng.integers(1, 4))):
+            Rk = R * (1.0 if k == 0 else rng.uniform(0.45, 0.8))
+            ang = rng.uniform(0, 2 * math.pi)
+            off = 0.0 if k == 0 else rng.uniform(0.5, 0.9) * R
+            ky, kx = cy + off * math.sin(ang) / px, cx + off * math.cos(ang) / px
+            th = np.arctan2(Y - ky, X - kx)
+            irr = (1.0 + 0.2 * np.cos(2 * th + rng.uniform(0, 6.3)) + 0.12 * np.cos(3 * th + rng.uniform(0, 6.3))
+                   + 0.07 * np.cos(5 * th + rng.uniform(0, 6.3)))
+            r = np.hypot(Y - ky, X - kx) * px / (Rk * irr) + 0.12 * pn
+            bowl = np.maximum(bowl, D * (Rk / R) ** 0.7 * np.clip(1.0 - r * r, 0.0, None) ** 1.4)
+        bm = 0.85 * float(bowl.max())
+        bowl = np.where(bowl > bm, bm + 0.3 * (bowl - bm), bowl)
         win = h[y0:y1, x0:x1]
         win -= bowl
         keep[y0:y1, x0:x1] |= bowl > 0.3
@@ -938,8 +939,10 @@ def place_volcano(v, hc, ocean_c, dxc, P):
             hi = mid
     t = 0.5 * (lo + hi)
     # keep the coast clear of the map edges
-    r_out = v["r_c"] * (1.0 + 1.1 * float(np.abs(v["lobe_a"]).sum()))
-    lim = r_out + 0.85 * P["isl_edge_margin"]
+    r_out = v["r_c"] * (1.0 + max(1.1 * float(np.abs(v["lobe_a"]).sum()),
+                                  float(_lobes(np.linspace(-math.pi, math.pi, 721), v).max()))
+                        + 3.0 * P["volc_coast_irr"])
+    lim = r_out + max(0.85 * P["isl_edge_margin"], P["isl_edge_keep"] + 50.0)
     cx = float(np.clip(v["cx"] + t * u[0], lim, side - lim))
     cy = float(np.clip(v["cy"] + t * u[1], lim, side - lim))
     v = dict(v, cx=cx, cy=cy)
@@ -1279,25 +1282,25 @@ def volcano_craters(h, v, info, px, P):
 
 
 def tombolos(h, ocean, avoid, px, P, seed):
-    """Tie up to tombolo_n islets to a bigger island with a sand bar
-    (tombolo): a gently bowed bar ~tombolo_h high, narrow in the middle and
-    flaring where it meets the islands, where the gap is at most
-    tombolo_len_max. The first, if at most tombolo_isthmus_len long, is a
-    broad flat isthmus (half-width ~tombolo_isthmus_w). Bars that would cut off part of the sea are skipped;
-    so are islets inside `avoid` (bool). Returns heights, sea mask and the
-    number of bars."""
+    """Tie up to tombolo_n islets to a bigger island with a tombolo where
+    the gap is at most tombolo_len_max: a broad, gently bowed isthmus
+    (half-width ~tombolo_isthmus_w at its neck, flaring in concave curves
+    where it meets the islands), its crest ~tombolo_h high with low dunes,
+    beaches on both sides. Necks that would cut off part of the sea are skipped;
+    so are islets inside `avoid` (bool). Returns heights, sea mask, the
+    number of isthmuses and their necks' centres (x, y in m)."""
     rng = _rng(seed, 0x70B)
     land = ~ocean
     lab, nl = ndimage.label(land, structure=np.ones((3, 3)))
     if nl < 2:
-        return h, ocean, 0
+        return h, ocean, 0, []
     sizes = np.bincount(lab.ravel())
     sizes[0] = 0
     order = np.argsort(-sizes)
     big = [int(b) for b in order[:3] if sizes[b] * px * px > 4e6] or [int(order[0])]
     cand = [i for i in range(1, nl + 1) if i not in big and 0.08e6 < sizes[i] * px * px < 4e6]
     if not cand:
-        return h, ocean, 0
+        return h, ocean, 0, []
     bigm = np.isin(lab, big)
     d_big, (iy, ix) = ndimage.distance_transform_edt(~bigm, return_indices=True)
     dmin = np.asarray(ndimage.minimum(d_big, lab, cand)) * px
@@ -1305,6 +1308,7 @@ def tombolos(h, ocean, avoid, px, P, seed):
     del d_big
     main_before = _main_water(ocean)
     nb = 0
+    necks = []
     for j in np.argsort(dmin):
         if nb >= P["tombolo_n"] or dmin[j] > P["tombolo_len_max"]:
             break
@@ -1320,12 +1324,12 @@ def tombolos(h, ocean, avoid, px, P, seed):
         dirv = (b - a) / max(np.hypot(*(b - a)), 1e-9)
         nrm = np.array([-dirv[1], dirv[0]])
         bow = rng.choice([-1.0, 1.0]) * rng.uniform(0.1, 0.2) * L / px
-        # the first, if short enough, is a broad sandy isthmus with room for
-        # a town (Phi Phi Don, Ton Sai); the others are narrow sand bars
-        isthmus = nb == 0 and L <= P["tombolo_isthmus_len"]
-        w_mid = rng.uniform(0.85, 1.25) * (P["tombolo_isthmus_w"] if isthmus else P["tombolo_w"])
-        flare = 1.6 if isthmus else P["tombolo_flare"]
-        crest_h = P["tombolo_h"] * (1.3 if isthmus else 1.0)
+        # a broad sandy isthmus, a neck of land with room for a town (Phi
+        # Phi Don, Ton Sai), never a thin sand bar
+        isthmus = True
+        w_mid = rng.uniform(1.0, 1.3) * P["tombolo_isthmus_w"]
+        flare = P["tombolo_flare"]
+        crest_h = P["tombolo_h"] * rng.uniform(0.85, 1.25)
         wmax = w_mid * flare
         # its ends tuck a little into both islands
         a = a - dirv * 0.5 * w_mid / px
@@ -1359,6 +1363,18 @@ def tombolos(h, ocean, avoid, px, P, seed):
             dfb = ndimage.distance_transform_edt(~bar) * px
             zb = np.where(fil, crest_h * (0.45 + 0.4 * np.clip(1.0 - dfb / (rf * px), 0.0, 1.0)), zb)
             zb = np.where(fil | bar, np.maximum(ndimage.gaussian_filter(np.maximum(zb, -1.0), 2.0), zb * bar), zb)
+        # low dunes and beach ridges along the neck (its crest a few metres
+        # up, beaches on both sides)
+        dn_ = spectral_noise(max(zb.shape), rng, beta=2.4, lmax=220 / px, lmin=30 / px)[:zb.shape[0], :zb.shape[1]]
+        zb = np.where(zb > 0.0, zb + P["tombolo_dune_h"] * np.clip(dn_, -1.0, 2.0)
+                      * np.clip(zb / max(crest_h, 1e-6) - 0.25, 0.0, 1.0), zb)
+        # (no new land within isl_edge_keep of the map edges)
+        side_n = h.shape[0] - 1
+        ke = P["isl_edge_keep"] / px
+        if (zb > 0.0).any():
+            yb, xb = np.nonzero(zb > 0.0)
+            if min((yb + y0).min(), (xb + x0).min(), side_n - (yb + y0).max(), side_n - (xb + x0).max()) < ke:
+                continue
         hn = h.copy()
         hn[y0:y1, x0:x1] = np.maximum(h[y0:y1, x0:x1], zb)
         on = ocean & (hn < 0)
@@ -1368,7 +1384,8 @@ def tombolos(h, ocean, avoid, px, P, seed):
         h, ocean = hn, on
         main_before = _main_water(ocean)
         nb += 1
-    return h, ocean, nb
+        necks.append((float(pts[80, 1]) * px, float(pts[80, 0]) * px))
+    return h, ocean, nb, necks
 
 
 def _harbour_weight(ocean, dmid, site, R, px_c):
@@ -1746,7 +1763,7 @@ def karst_bay(ocean, vfoot, sites, shel, px, P):
     j = int(np.argmax(sc))
     ky, kx = divmod(j, oc16.shape[1])
     zc = (oc16 & (np.hypot(yy - ky * pc, xx - kx * pc) < P["isl_karst_r"]) & (d16 > 150.0)
-          & (edge > 700.0)).astype(np.float32)
+          & (edge > P["isl_edge_keep"] + 200.0)).astype(np.float32)
     z16 = ndimage.gaussian_filter(zc, 3.0)
     f = ndimage.zoom(z16, s, order=1, grid_mode=True, mode='nearest')[:n, :n]
     f = np.pad(f, ((0, n - f.shape[0]), (0, n - f.shape[1])), mode='edge')
@@ -1861,7 +1878,7 @@ def coral_cays(h, ocean, rng, P):
     side = (n - 1) * px
     yy, xx = np.mgrid[0:oc.shape[0], 0:oc.shape[1]] * px * s
     edge = np.minimum(np.minimum(xx, side - xx), np.minimum(yy, side - yy))
-    ok = oc & (d > P["isl_cay_d_min"]) & (d < P["isl_cay_d_max"]) & (edge > 1300.0)
+    ok = oc & (d > P["isl_cay_d_min"]) & (d < P["isl_cay_d_max"]) & (edge > P["isl_edge_keep"] + 700.0)
     sites = []
     for i in range(int(P["isl_cays"])):
         cand = np.flatnonzero(ok.ravel())
@@ -1873,8 +1890,12 @@ def coral_cays(h, ocean, rng, P):
         sites.append((cxm, cym))
         ok &= np.hypot(xx - cxm, yy - cym) > 2500.0
         # the reef platform: shallow, with a steep reef wall round it; an
-        # irregular outline (lobes, a lagoon-side notch)
+        # irregular outline (lobes, a lagoon-side notch); all of it, cays
+        # included, isl_edge_keep clear of the map edges
         a, b = rng.uniform(250.0, 850.0), rng.uniform(150.0, 480.0)
+        e_c = min(cxm, side - cxm, cym, side - cym)
+        a = min(a, max((e_c - P["isl_edge_keep"]) / 1.45, 200.0))
+        b = min(b, a)
         ang = rng.uniform(0, math.pi)
         R = a + 200.0
         y0, y1 = max(0, int((cym - R) / px)), min(n, int((cym + R) / px) + 1)
@@ -1915,12 +1936,16 @@ def coral_cays(h, ocean, rng, P):
                 sgn = 1 if rng.random() < 0.5 else -1
                 su = sgn * uu - 0.6 * ca
                 kb = rng.uniform(-0.25, 0.25)
+                # curving (recurved towards its end), never a ruler line
+                kb = math.copysign(0.25 + abs(kb), kb)
                 bend = kb * su ** 2 / max(L, 1.0)
                 # narrowing a little, with a rounded end (no needle tip)
                 ws = np.maximum(0.35 * cb * (0.65 + 0.35 * np.clip(1.0 - su / L, 0.0, 1.0)), 14.0)
                 bend_l = kb * L
                 dl = np.where(su > L, np.hypot(su - L, vv - bend_l), np.abs(vv - bend))
-                spit = 0.9 * np.clip(1.0 - (dl / ws) ** 2, 0.0, 1.0) * (su > -0.6 * ca)
+                # (on the reef flat only: no spit out over deep water)
+                spit = (0.9 * np.clip(1.0 - (dl / ws) ** 2, 0.0, 1.0) * (su > -0.6 * ca)
+                        * smoothstep(0.95, 0.75, e))
                 cay = np.maximum(cay, spit)
             out = np.where(cay > 0.0, np.maximum(out, cay), out)
         hn = h.copy()
@@ -2017,8 +2042,11 @@ def islet_pads(h, ocean, exclude, px, P, seed):
         yy3, xx3 = np.mgrid[-kr3:kr3 + 1, -kr3:kr3 + 1]
         ring = ((np.hypot(yy3, xx3) <= kr3) & (np.hypot(yy3, xx3) > kr + 2)).astype(np.float64)
         ring_mean = ndimage.convolve(np.where(ms, hs, 0.0), ring, mode="constant") / ring.sum()
-        cost = (sd + 0.05 * mean + 20.0 * sl150 + 0.4 * knob + 1.0 * np.maximum(ring_mean - mean, 0.0)
-                + 0.3 * np.maximum(z_need - mean, 0.0))
+        # (and open to the sea: a bench on the coast, not a scoop in the
+        # island's middle) - the sea's share of the ring
+        sea_ring = ndimage.convolve((~ms).astype(np.float64), ring, mode="constant", cval=1.0) / ring.sum()
+        cost = (sd + 0.05 * mean + 20.0 * sl150 + 0.4 * knob + 2.0 * np.maximum(ring_mean - mean, 0.0)
+                + 0.3 * np.maximum(z_need - mean, 0.0) + 80.0 * np.maximum(0.25 - sea_ring, 0.0))
         j = int(np.argmin(np.where(ok, cost, np.inf)))
         cy, cx = divmod(j, ms.shape[1])
         cy, cx = cy * sub, cx * sub
@@ -2213,6 +2241,13 @@ def alluvial_fill(hc, ocean_c, zones, dxc, P, seed, boost=None):
     # (beach level) and the hill feet, so it has no roof-ridge creases where
     # distances from two shores meet
     fill = _relax_plain(hc, ocean_c, fill, P)
+    # the plain's own relief (no featureless sheet): a piedmont rising
+    # 1-3 % in the first few hundred metres from the hill foot (coalesced
+    # fans), and broad swells
+    sw = spectral_noise(nc, rng, beta=2.8, lmax=1600 / dxc, lmin=500 / dxc, pad=1.3)
+    sw /= float(sw.std()) + 1e-9
+    fill = (fill + P["piedmont_h"] * np.exp(-d_h / P["piedmont_l"]) * smoothstep(0.0, 300.0, d)
+            + P["plain_swell_c"] * sw * smoothstep(150.0, 600.0, d))
     # alluvial fans where valleys open onto the plain
     fill = fill + _fans(hc, ocean_c, fill, dxc, P)
     ex = hc - fill
@@ -2233,9 +2268,50 @@ def alluvial_fill(hc, ocean_c, zones, dxc, P, seed, boost=None):
     # valley head rising from its outlet, not as a flat disc)
     of, _, _ = priority_flood(np.ascontiguousarray(out).ravel(), ocean_c.ravel(), nc, nc, P["fill_pond_grad"] * dxc)
     out = np.where(land & (s < 0.5), of.reshape(out.shape), out)
+    # shallow dry channels across the plain, from the valley mouths to the
+    # sea: 1-2 m deep, shallowing out to the beach (never below the sea, no
+    # closed hollow: the bed keeps falling seawards)
+    out = _plain_channels(out, ocean_c, land & (s < 0.5), d, dxc, P)
     # knolls get gullies like any hill; the plain itself none
     w = np.where(land, np.where(out > fill + 2.0, np.minimum(1.0 - s, 0.3), 1.0 - s), 0.0)
     return out, w
+
+
+@njit(cache=True)
+def _bed_fall(o, rcv, order, mask):
+    """From the sea up (flood order): a masked cell stands at least 1 mm
+    above its receiver (no closed hollow)."""
+    for j in range(order.size):
+        c = order[j]
+        rc = rcv[c]
+        if mask[c] and rc != c and o[c] < o[rc] + 1e-3:
+            o[c] = o[rc] + 1e-3
+
+
+def _plain_channels(h, ocean_c, plain, d_sea, dxc, P):
+    """Carve shallow dry stream channels into the plain where the drainage
+    crossing it gathers at least plain_ch_a (m^2): depth plain_ch_d0 +
+    plain_ch_dk sqrt(A km^2) (at most plain_ch_d_max), a rounded cross-
+    section ~2 cells wide, fading out over the last few hundred metres to
+    the shore, its bed made to fall all the way to the sea."""
+    ny, nx = h.shape
+    hf, order, _ = priority_flood(h.ravel(), ocean_c.ravel(), ny, nx, 1e-4)
+    rcv, _, A = flow_routing(hf, ocean_c.ravel(), order, ny, nx, dxc)
+    A = A.reshape(h.shape)
+    ch = plain & (A >= P["plain_ch_a"])
+    if not ch.any():
+        return h
+    dep = np.minimum(P["plain_ch_d0"] + P["plain_ch_dk"] * np.sqrt(A / 1e6), P["plain_ch_d_max"])
+    dep = np.where(ch, dep * smoothstep(60.0, 450.0, d_sea), 0.0)
+    # a rounded channel: the depth spread over ~2 cells, never deeper than its line
+    cut = np.minimum(ndimage.gaussian_filter(dep, 0.8) * 2.2, ndimage.maximum_filter(dep, 3))
+    out = np.where(plain, h - cut, h)
+    # the bed falls all the way to the sea (downstream order: a cell is no
+    # higher than allowed by its receiver ... processed from the sea up)
+    o = np.ascontiguousarray(out, dtype=np.float64).ravel().copy()
+    _bed_fall(o, rcv, order, (plain & ~ocean_c).ravel())
+    out = o.reshape(h.shape)
+    return np.where(ocean_c, h, np.maximum(out, np.minimum(h, 0.4)))
 
 
 @njit(cache=True)
@@ -2320,7 +2396,9 @@ def _knolls(h, plain, d_sea, d_hill, zones, dxc, P, seed):
             continue
         placed.append((y, x))
         Hk = rng.uniform(P["knoll_h_min"], P["knoll_h_max"])
-        R = max(Hk / rng.uniform(0.1, 0.16), 160.0)     # broad and rounded, 6-9 deg flanks
+        # broad and rounded (6-9 deg flanks), or a steeper rocky inselberg
+        rocky = rng.random() < P["knoll_rocky"]
+        R = max(Hk / (rng.uniform(0.22, 0.32) if rocky else rng.uniform(0.1, 0.16)), 90.0 if rocky else 160.0)
         el, ang = rng.uniform(1.0, 1.4), rng.uniform(0, math.pi)
         r = int(R * el / dxc) + 2
         y0, y1, x0, x1 = max(0, y - r), min(ny, y + r + 1), max(0, x - r), min(nx, x + r + 1)
@@ -2372,18 +2450,9 @@ def _grade_label(H, g, dx):
     return lab
 
 
-def _col_block(shape, cols, dx, r):
-    """Discs of radius r (m) round the cols (row, col on this grid)."""
-    yy, xx = np.mgrid[0:shape[0], 0:shape[1]]
-    block = np.zeros(shape, bool)
-    for cy, cx in cols:
-        block |= np.hypot(yy - cy, xx - cx) * dx < r
-    return block
-
-
 def _lowland_parts(H, main, block, dx, g, low_h):
     """The main island's lowland (under low_h) in the parts a road at <= g
-    joins with the cols blocked: labels, lowland mask and the parts' shares
+    joins with `block` blocked: labels, lowland mask and the parts' shares
     of the lowland, largest first [(label, share)]."""
     Hm = np.where(main & ~block, H, -1.0)
     lab = _grade_label(Hm, g, dx)
@@ -2404,14 +2473,33 @@ def _cut_off(parts, minor):
     return None
 
 
-def round_report(h, ocean, passes, dxc, minor=0.05):
+def _crest_block(shape, zones, dx, H, w=1000.0, h_min=100.0):
+    """The ridge's crest zone on a grid of spacing dx (heights H): within w
+    (m) of the ridge line, over its whole length, where the ground stands
+    above h_min. A way round goes past it (through a gap where the ridge
+    drops, or along a shore below its end), not over it."""
+    rd = zones["ridge"]
+    nc = zones["d_sp"].shape[0]
+    if shape[0] != nc:
+        s = (nc - 1) / max(shape[0] - 1, 1)
+        iy = np.clip(np.round(np.arange(shape[0]) * s).astype(int), 0, nc - 1)
+        d_sp = zones["d_sp"][np.ix_(iy, iy)]
+    else:
+        d_sp = zones["d_sp"]
+    a = _axial(shape, zones["main"], dx)
+    span = (a > -rd["lo_m"] - 0.15 * rd["L_lo"]) & (a < rd["hi_m"] + 0.15 * rd["L_hi"])
+    return (np.abs(d_sp) < w) & span & (H > h_min)
+
+
+def round_report(h, ocean, zones, dxc, minor=0.05):
     """The way round the ridge on the final heights, as a road sees it:
     8 m grid (the 4 m heights averaged, lightly smoothed: one noisy pixel
-    does not decide), every designed col blocked within 800 m; the least
+    does not decide), the crest zone blocked (_crest_block: the ridge above
+    100 m); the least
     grade (8-neighbour steps, winding allowed) at which the main island's
-    lowland (under 30 m) is one part: no other part holds `minor` of it
-    (small pocket coves between spurs do not count; they show in the
-    parts' shares at 8 %)."""
+    lowland (under 30 m) is one part: the largest holds at least 70 % of it
+    and no other `minor` (small pocket coves between spurs do not count;
+    they show in the parts' shares at 8 %)."""
     n = h.shape[0]
     m = (n - 1) // 2
     H = h[:2 * m, :2 * m].reshape(m, 2, m, 2).mean(axis=(1, 3))
@@ -2419,19 +2507,20 @@ def round_report(h, ocean, passes, dxc, minor=0.05):
     H = np.where(land, np.maximum(ndimage.gaussian_filter(H, 1.0), 0.0), -1.0)
     lab, nl = ndimage.label(land, structure=np.ones((3, 3)))
     main = lab == int(np.argmax(np.bincount(lab.ravel())[1:])) + 1
-    s = dxc / (2 * PX_FINE)
-    cols = [(p["py"][0] * s, p["px"][0] * s) for p in passes]
-    block = _col_block(H.shape, cols, 2 * PX_FINE, 800.0)
+    block = _crest_block(H.shape, zones, 2 * PX_FINE, H)
 
     def parts(g):
         return _lowland_parts(H, main, block, 2 * PX_FINE, g, 30.0)[2]
+
+    def one(ps):
+        return bool(ps) and ps[0][1] >= 0.7 and _cut_off(ps, minor) is None
     out = {"round_grade_pct": None, "round_parts_8pct": [round(float(q), 3) for _, q in parts(0.08)[:3]]}
     # (scanned upwards, then refined: a cut-off part can grow past `minor`
     # by merging with pockets before it joins the rest, so the test is not
     # monotone in the grade)
     prev = 0.005
     for g in (0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.08, 0.10, 0.13, 0.16, 0.20, 0.25, 0.30, 0.40):
-        if _cut_off(parts(g), minor) is None:
+        if one(parts(g)):
             break
         prev = g
     else:
@@ -2439,7 +2528,7 @@ def round_report(h, ocean, passes, dxc, minor=0.05):
     lo, hi = prev, g
     for _ in range(6):
         mid = 0.5 * (lo + hi)
-        if _cut_off(parts(mid), minor) is None:
+        if one(parts(mid)):
             hi = mid
         else:
             lo = mid
@@ -2450,7 +2539,7 @@ def round_report(h, ocean, passes, dxc, minor=0.05):
 def _coastal_plain(hc, ocean_c, main, block, C1, C2, dxc, P, rng, avoid=None):
     """Join two parts of the lowland with a strand plain built out into the
     sea (beach ridges, a prograded coastal plain): the cheapest way between
-    them along the shore (cols avoided) picks the stretch of coast; along it
+    them along the shore (the crest zone avoided) picks the stretch of coast; along it
     the shallow sea within terrace_w of the shore (an uneven edge, tapering
     out beyond the stretch's ends, clear of other islands) becomes a plain
     rising gently inland from the beach (terrace_z0 + terrace_rise *
@@ -2493,7 +2582,8 @@ def _coastal_plain(hc, ocean_c, main, block, C1, C2, dxc, P, rng, avoid=None):
     dist = ndimage.distance_transform_edt(on) * dxc
     nz = spectral_noise(ny, rng, beta=2.6, lmax=900 / dxc, lmin=150 / dxc, pad=1.3)
     nz2 = spectral_noise(ny, rng, beta=2.4, lmax=700 / dxc, lmin=120 / dxc, pad=1.3)
-    D = P["terrace_w"] * np.clip(1.0 + 0.25 * nz, 0.6, 1.5)
+    # (its width varies: no even ribbon along the hill front)
+    D = P["terrace_w"] * np.clip(1.0 + 0.4 * nz, 0.75, 1.7)
     # along the coast: the stretch the path follows, tapering out beyond its ends
     s = np.clip((P["terrace_w"] + 700.0 - dist) / 500.0, 0.0, 1.0)
     s = s * s * (3.0 - 2.0 * s)
@@ -2503,7 +2593,7 @@ def _coastal_plain(hc, ocean_c, main, block, C1, C2, dxc, P, rng, avoid=None):
     side = (ny - 1) * dxc
     yy, xx = np.mgrid[0:ny, 0:nx] * dxc
     edge = np.minimum(np.minimum(xx, side - xx), np.minimum(yy, side - yy))
-    grow = ocean_c & (d_main < D * s) & (d_other > P["terrace_gap"]) & (edge > 0.8 * P["isl_edge_margin"])
+    grow = ocean_c & (d_main < D * s) & (d_other > P["terrace_gap"]) & (edge > P["isl_edge_keep"] + 80.0)
     # a smooth outline, attached to the island
     grow = (ndimage.gaussian_filter(grow.astype(np.float64), 1.5) > 0.5) & ocean_c & (d_other > P["terrace_gap"])
     lab_g, _ = ndimage.label(grow | main, structure=np.ones((3, 3)))
@@ -2514,17 +2604,30 @@ def _coastal_plain(hc, ocean_c, main, block, C1, C2, dxc, P, rng, avoid=None):
     ocean_n = ocean_c & ~grow
     d_new = ndimage.distance_transform_edt(~ocean_n) * dxc
     zp = np.clip(P["terrace_z0"] + P["terrace_rise"] * d_new + 0.6 * nz2, 1.2, P["terrace_h"])
+    # beach ridges and swales parallel to the shore, lower inland (older)
+    lam = P["terrace_ridge_l"]
+    zp = zp + (P["terrace_ridge_h"] * np.exp(-d_new / 350.0)
+               * np.cos(2.0 * math.pi * d_new / lam + 1.5 * nz2) * smoothstep(20.0, 60.0, d_new))
     new = np.where(grow, zp, hc)
     # coves and low ground just behind the old shore raised to the plain
     behind = main & (s > 0.3) & (d_new < D + 200.0)
     new = np.where(behind & (hc < zp), zp, new)
+    # the old sea cliff's foot: a concave apron (colluvium) between the
+    # spurs, no abrupt contour bundle
+    dd, (iy_, ix_) = ndimage.distance_transform_edt(~grow, return_indices=True)
+    dd = dd * dxc
+    apron = new[iy_, ix_] + dd * dd / (2.0 * P["terrace_foot_r"])
+    # (only on the hills' toes: the coves raised to the plain stay low)
+    toe = main & ~grow & (hc > new[iy_, ix_] + 2.0) & (dd < P["terrace_foot_w"])
+    new = np.where(toe & (new < apron), apron, new)
+    del dd, iy_, ix_, apron
     wt = np.where(grow | (behind & (hc < zp + 1.0)), 1.0, 0.0) * smoothstep(0.2, 0.6, s)
     return new, wt, grow
 
 
-def ensure_route_round(hc0, ocean_c, zones, dxc, P, seed, w, cols):
-    """The way round the ridge must exist: with the designed cols blocked
-    (round_block m), a road at <= round_grade_c (8-neighbour steps, winding
+def ensure_route_round(hc0, ocean_c, zones, dxc, P, seed, w):
+    """The way round the ridge must exist: with the crest zone blocked
+    (_crest_block), a road at <= round_grade_c (8-neighbour steps, winding
     allowed) must join the main island's lowland into one part (no other
     part holds round_minor of it). Where a plain stays cut off (spurs
     reaching the sea between it and the rest), it is joined to the largest
@@ -2538,7 +2641,7 @@ def ensure_route_round(hc0, ocean_c, zones, dxc, P, seed, w, cols):
     if nl == 0:
         return hc, w, 0, ocean_c
     main = lab == int(np.argmax(np.bincount(lab.ravel())[1:])) + 1
-    block = _col_block(hc.shape, cols, dxc, P["round_block"])
+    block = _crest_block(hc.shape, zones, dxc, hc)
     rng = _rng(seed, 0x7E2)
     # round the open end of the ridge: keep off the ridge line's closed half
     rd = zones["ridge"]
@@ -2569,8 +2672,8 @@ def ensure_route_round(hc0, ocean_c, zones, dxc, P, seed, w, cols):
 def ensure_ridge(hc, ocean_c, zones, P, dxc):
     """Keep the dividing ridge a barrier of moderate height: along its span
     (between the open ends' drops) every 100 m cross-section of the crest
-    zone reaches ridge_crest_min, the designed passes ridge_pass_min, and
-    no cross-section stands much above the seed's crest_max. Where the
+    zone reaches ridge_crest_min and no cross-section stands much above
+    the seed's crest_max. Where the
     evolved crest falls short (valley heads from both sides can meet in a
     deep saddle) or stands too high, the relief round the ridge line is
     scaled there: heights times a factor that varies smoothly along the
@@ -2596,8 +2699,6 @@ def ensure_ridge(hc, ocean_c, zones, P, dxc):
         a_bins, c, _ = _crest(hc, a, band, 100.0)
         fin = np.isfinite(c)
         tgt = np.full(c.shape, P["ridge_crest_min"])
-        for am in rd["passes_m"]:
-            tgt[np.abs(a_bins + 50.0 - am) < 0.8 * P["ridge_pass_w"]] = P["ridge_pass_min"]
         inside = (a_bins + 50.0 > lo) & (a_bins + 50.0 < hi) & fin
         if it == 0:
             k_up = np.where(inside, np.clip(1.08 * tgt / np.maximum(c, 50.0), 1.0, 2.2), 1.0)
@@ -2608,322 +2709,11 @@ def ensure_ridge(hc, ocean_c, zones, P, dxc):
             break
         k_up = ndimage.gaussian_filter1d(ndimage.maximum_filter1d(k_up, 5), 3.0)  # reach ~200 m either side,
         k_dn = ndimage.gaussian_filter1d(ndimage.minimum_filter1d(k_dn, 5), 3.0)  # tapering along the ridge
-        for am in rd["passes_m"]:                     # the passes are set on their own (below)
-            k_up = 1.0 + (k_up - 1.0) * (1.0 - np.exp(-((a_bins + 50.0 - am) / P["ridge_pass_w"]) ** 2))
         k_hi, k_lo = max(k_hi, float(k_up.max())), min(k_lo, float(k_dn.min()))
         f = ((1.0 + (np.interp(a, a_bins + 50.0, k_up) - 1.0) * w)
              * (1.0 + (np.interp(a, a_bins + 50.0, k_dn) - 1.0) * w_dn))
         hc = np.where(land, hc * f, hc)
-    # each pass's col (the lowest crossing) between pass_col_min and
-    # pass_col_max: the relief round it scaled, fading along and across the ridge
-    for am in rd["passes_m"]:
-        for it in range(5):
-            col = _find_col(hc, land, a, d_sp, am)
-            if col is None:
-                break
-            zc = float(hc[col])
-            a_c, d_c = float(a[col]), float(d_sp[col])
-            k = 1.03 * P["pass_col_min"] / max(zc, 40.0) if zc < P["pass_col_min"] else                 (P["pass_col_max"] / zc if zc > P["pass_col_max"] else 1.0)
-            k = float(np.clip(k, 0.5, 2.2))
-            if abs(k - 1.0) < 0.01:
-                break
-            k_hi, k_lo = max(k_hi, k), min(k_lo, k)
-            pz = (np.exp(-((a - a_c) / P["ridge_pass_w"]) ** 2)
-                  * np.exp(-((d_sp - d_c) / (1.4 * P["ridge_bump_w"])) ** 2))
-            if k > 1.0:
-                pz = pz * taper
-            hc = np.where(land, hc * (1.0 + (k - 1.0) * pz), hc)
     return hc, k_hi, k_lo
-
-
-def _find_col(hc, land, a, d_sp, am):
-    """The col of the ridge near a designed pass at am (m along the
-    island's axis): the highest point of the lowest crossing between the
-    two sides' lower slopes within 900 m of am (flooded from each side; the
-    col is where the two floods meet). Returns (row, col) or None."""
-    sel = (np.abs(a - am) < 900.0) & (np.abs(d_sp) < 3500.0) & land
-    if not sel.any():
-        return None
-    ys, xs = np.nonzero(sel)
-    y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
-    inw = sel[y0:y1, x0:x1]
-    w = hc[y0:y1, x0:x1]
-    z = np.where(inw, w, 1e4)
-    ds = d_sp[y0:y1, x0:x1]
-    fl = []
-    for side in (1.0, -1.0):
-        ext = float((side * ds)[inw].max())
-        if ext < 300.0:
-            return None
-        src = inw & (side * ds > 0.6 * ext)
-        hf, _, _ = priority_flood(z.ravel(), src.ravel(), z.shape[0], z.shape[1], 0.0)
-        fl.append(hf.reshape(z.shape))
-    m = np.where(inw, np.maximum(fl[0], fl[1]), np.inf)
-    zc = float(m.min())
-    cand = inw & (m <= zc + 0.01) & (w >= zc - 0.5)
-    if zc >= 1e4 or not cand.any():
-        return None
-    cy, cx = np.nonzero(cand)
-    j = int(np.argmin(np.abs(a[y0:y1, x0:x1][cy, cx] - am)))
-    return int(cy[j] + y0), int(cx[j] + x0)
-
-
-def _side_paths(cand, y0, x0, x1, sc, nx, ny, rcv, ocean_c, hf, hmin, Adr, zs, g, P, dxc, side, dsp_r, d_c):
-    """Candidate approach valleys from the col (cell sc) through the cells
-    `cand` (a window from y0, x0, x1 wide): their drainage followed to the
-    sea; only those that lead down this side of the crest (side * (d_sp -
-    d_c) > 150 m ~600 m down, > 350 m at the end). Returns (geometry, climb
-    cells, drainage area, achievable grade) per distinct valley."""
-    out = []
-    seen = set()
-    for k in np.flatnonzero(cand.ravel())[::2]:
-        py, px_ = divmod(int(k), x1 - x0)
-        cur = (py + y0) * nx + px_ + x0
-        pth = [sc, cur]
-        for _ in range(1500):
-            nxt = int(rcv[cur])
-            if nxt == cur or ocean_c.ravel()[nxt]:
-                break
-            pth.append(nxt)
-            cur = nxt
-        key = tuple(pth[6:16])
-        if len(pth) < 8 or key in seen:
-            continue
-        seen.add(key)
-        mid = pth[min(len(pth) - 1, int(600.0 / dxc))]
-        if side * (dsp_r[mid] - d_c) < 150.0 or side * (dsp_r[pth[-1]] - d_c) < 350.0:
-            continue
-        low = np.flatnonzero(hf.ravel()[np.array(pth)] < P["pass_mouth_h"])
-        climb = int(low[0]) if low.size else len(pth) - 1
-        geo = _pass_path(pth, nx, ny, dxc, hmin, zs, g, P)
-        _, gq = _pass_profile(geo, min(zs, P["pass_saddle_min"] + 10.0), g, P["pass_fill_max"])
-        out.append((geo, climb, float(Adr[pth[climb]]), gq))
-    return out
-
-
-def _pass_path(pth, nx, ny, dxc, hmin, zs, g, P):
-    """A pass approach's floor line from a D8 path (cell indices): smoothed
-    coordinates, distances, the natural floor (never rising downstream) and
-    the grade allowed along it (pass_grade, up to pass_grade_top just below
-    the col, as a factor Gs)."""
-    py_, px2 = np.divmod(np.array(pth), nx)
-    # smoothed, but still starting at the col (both sides' floors meet there:
-    # no hump of natural ground left between their starts)
-    pin = np.exp(-(np.arange(len(pth)) / 6.0) ** 2)
-    sy_ = ndimage.gaussian_filter1d(py_.astype(np.float64), 5.0, mode="nearest")
-    sx_ = ndimage.gaussian_filter1d(px2.astype(np.float64), 5.0, mode="nearest")
-    py_ = sy_ + (py_[0] - sy_[0]) * pin
-    px2 = sx_ + (px2[0] - sx_[0]) * pin
-    iy = np.clip(np.round(py_).astype(int), 0, ny - 1)
-    ix = np.clip(np.round(px2).astype(int), 0, nx - 1)
-    ds = np.hypot(np.diff(py_), np.diff(px2)) * dxc
-    S = np.concatenate([[0.0], np.cumsum(ds)])
-    zn = np.minimum.accumulate(np.minimum(hmin[iy, ix], zs))
-    zn[0] = zs
-    Gs = 1.0 + (P["pass_grade_top"] / g - 1.0) * (1.0 - smoothstep(0.6 * P["pass_top_len"],
-                                                                  1.4 * P["pass_top_len"], S[:-1]))
-    return dict(py=py_, px=px2, iy=iy, ix=ix, ds=ds, S=S, zn=zn, Gs=Gs)
-
-
-def _pass_profile(geo, zs_new, g, fill_max):
-    """The lowest floor that climbs at most gq (x Gs: more just below the
-    col) both from the mouth (cut into the natural floor) and down from the
-    saddle at zs_new; gq the least grade >= g at which the floor is raised
-    by at most fill_max anywhere. Returns the floor and gq."""
-    zn, ds, Gs = geo["zn"], geo["ds"], geo["Gs"]
-    cum = np.concatenate([[0.0], np.cumsum(Gs * ds)])
-
-    def prof(gq):
-        return np.minimum(np.maximum(zs_new - gq * cum, _grade_env(zn, ds, gq * Gs)), zs_new)
-    zt = prof(g)
-    if float((zt - zn).max()) <= fill_max:
-        return zt, g
-    lo, hi = g, 3.0
-    for _ in range(18):
-        gm = 0.5 * (lo + hi)
-        if float((prof(gm) - zn).max()) > fill_max:
-            lo = gm
-        else:
-            hi = gm
-    return prof(hi), hi
-
-
-def _grade_env(zn, ds, g):
-    """A valley floor cut down from its mouth: going up from the last point
-    it rises at most g per metre and never above the natural floor zn."""
-    env = zn.copy()
-    gs = np.broadcast_to(np.asarray(g, dtype=np.float64), ds.shape)
-    for i in range(len(zn) - 2, -1, -1):
-        env[i] = min(zn[i], env[i + 1] + gs[i] * ds[i])
-    return env
-
-
-def pass_valleys(hc, ocean_c, zones, dxc, P, seed):
-    """The designed passes get approach valleys a winding road can climb.
-    From each pass's saddle the valley on either side is followed down its
-    drainage to the coast (of the valleys heading near the saddle, the one
-    with the longest climb). Its floor is lowered where it is steeper than
-    pass_grade - cut from the mouth up, so it rises at most pass_grade and
-    never above the natural floor - and widened: a floor of varying width
-    (narrow under the saddle, wider down the valley) with a slightly dished
-    cross-section, its sides rising at about hillslope steepness into the
-    natural valley sides, the cut's upper edge rounded. The saddle is
-    lowered to the lower of the two sides' reach, but not below
-    pass_saddle_min (a side that cannot climb that high at pass_grade climbs
-    more steeply). Only lowers; nothing changes where the valley already is
-    gentle. Returns the heights, the floor weight (no gullies there at 4 m)
-    and the approaches (path in coarse cells, distance, floor height)."""
-    rd = zones["ridge"]
-    ny, nx = hc.shape
-    wfloor = np.zeros(hc.shape)
-    if not rd["passes_m"]:
-        return hc, wfloor, []
-    main = zones["main"]
-    a = _axial(hc.shape, main, dxc)
-    d_sp = zones["d_sp"]
-    land = ~ocean_c
-    hf, order, _ = priority_flood(hc.ravel(), ocean_c.ravel(), ny, nx, 1e-4)
-    rcv, _, Adr = flow_routing(hf, ocean_c.ravel(), order, ny, nx, dxc)
-    hf = hf.reshape(ny, nx)
-    hmin = ndimage.minimum_filter(np.where(land, hf, np.inf), 3)
-    rng = _rng(seed, 0x9A55)
-    g = P["pass_grade"]
-    out = hc.copy()
-    approaches = []
-    for am in rd["passes_m"]:
-        col = _find_col(hc, land & zones["main_land"], a, d_sp, am)
-        if col is None:
-            continue
-        sy, sx = col
-        sc = sy * nx + sx
-        zs = float(hc[sy, sx])
-        sides = []
-        dsp_r = d_sp.ravel()
-        d_c = float(d_sp[sy, sx])
-        for side in (1.0, -1.0):
-            # of the valleys heading near the col on this side of the crest
-            # (its floor leads down this side: well across the ridge line ~600 m
-            # down and at its end), the one whose floor can be made gentlest
-            # (least fill: no plunge below the col), then the main valley (a
-            # long climb, much drainage); searched wider if none is found
-            paths = []
-            for r_m in (250.0, 450.0, 700.0):
-                r = int(r_m / dxc)
-                y0, y1, x0, x1 = max(0, sy - r), min(ny, sy + r + 1), max(0, sx - r), min(nx, sx + r + 1)
-                cand = land[y0:y1, x0:x1] & (side * (d_sp[y0:y1, x0:x1] - d_c) > 2.0 * dxc)
-                paths = _side_paths(cand, y0, x0, x1, sc, nx, ny, rcv, ocean_c, hf, hmin, Adr, zs, g, P, dxc,
-                                    side, dsp_r, d_c)
-                if paths:
-                    break
-            if not paths:
-                continue
-            amax = max(q[2] for q in paths)
-            best = min(paths, key=lambda q: (round(q[3], 3), -q[1] * (q[2] / amax) ** 0.25))[0]
-            sides.append(dict(best, env=_grade_env(best["zn"], best["ds"], g * best["Gs"]), side=side))
-        if len(sides) < 2:
-            continue
-        zs_new = min(zs, max(min(float(sd["env"][0]) for sd in sides), P["pass_saddle_min"]))
-        # each side's valley shapes only the ground nearer its own floor line
-        # than the other's (valleys need not stay on one side of a line)
-        mk = np.ones(hc.shape, bool)
-        lbl = np.zeros(hc.shape, np.int8)
-        for k_, sd in enumerate(sides):
-            mk[sd["iy"][1:], sd["ix"][1:]] = False
-            lbl[sd["iy"][1:], sd["ix"][1:]] = k_
-        _, (oy, ox) = ndimage.distance_transform_edt(mk, return_indices=True)
-        owner = lbl[oy, ox]
-        del oy, ox, mk
-        for k_, sd in enumerate(sides):
-            S, zn, ds = sd["S"], sd["zn"], sd["ds"]
-            zt, gg = _pass_profile(sd, zs_new, g, P["pass_fill_max"])
-            if gg > P["pass_steep_g"]:
-                # a short, steep side: its valley head filled deeper
-                zt, gg = _pass_profile(sd, zs_new, g, P["pass_fill_hard"])
-            # smoothed along the valley (~100 m): no kinks in the floor
-            zt = np.minimum(ndimage.gaussian_filter1d(zt, 50.0 / max(float(np.mean(ds)), 1.0), mode="nearest"),
-                            zs_new)
-            # and always falling a little away from the col (no flat-floored tub)
-            zt = np.minimum(zt, zs_new - P["pass_floor_fall"] * S)
-            need = (zt - zn) > 0.3
-            # floor half-width: narrow under the saddle, wider down the valley, varying
-            wn = ndimage.gaussian_filter1d(rng.standard_normal(len(S) + 40), 400.0 / dxc / 1.4,
-                                           mode="wrap")[20:-20]
-            wn /= wn.std() + 1e-9
-            W = ((P["pass_floor_w0"] + (P["pass_floor_w1"] - P["pass_floor_w0"]) * smoothstep(0.0, 1500.0, S))
-                 * np.clip(1.0 + 0.3 * wn, 0.55, 1.6))
-            # the window round the valley
-            cut_d = float(np.maximum(zn - zt, 0.0).max())
-            fill_d = float(np.maximum(zt - zn, 0.0).max())
-            mg = int((W.max() + max(cut_d / P["pass_side_slope"], 400.0) + 100.0) / dxc)
-            y0, y1 = max(0, int(sd["iy"].min()) - mg), min(ny, int(sd["iy"].max()) + mg + 1)
-            x0, x1 = max(0, int(sd["ix"].min()) - mg), min(nx, int(sd["ix"].max()) + mg + 1)
-            mark = np.ones((y1 - y0, x1 - x0), bool)
-            jmap = np.full(mark.shape, -1)
-            for j in range(len(S) - 1, -1, -1):          # the point nearest the saddle wins a cell
-                mark[sd["iy"][j] - y0, sd["ix"][j] - x0] = False
-                jmap[sd["iy"][j] - y0, sd["ix"][j] - x0] = j
-            dist, (jy, jx) = ndimage.distance_transform_edt(mark, return_indices=True)
-            dist *= dxc
-            jj = jmap[jy, jx]
-            Wc = W[jj]
-            dw = np.minimum(dist, Wc) / Wc
-            # a natural floor: low swells and hollows, not an even strip
-            tex = spectral_noise(max(dist.shape), rng, beta=2.6, lmax=350 / dxc, lmin=90 / dxc)[:dist.shape[0], :dist.shape[1]]
-            floor = zt[jj] + P["pass_floor_dish"] * dw * dw + P["pass_floor_tex"] * tex * smoothstep(0.4 * P["pass_top_len"], 1.4 * P["pass_top_len"], S[jj])
-            win = out[y0:y1, x0:x1]
-            own = ndimage.uniform_filter((owner[y0:y1, x0:x1] == k_).astype(np.float64), 3)
-            lw = land[y0:y1, x0:x1] & (own > 0.0)
-            # cut: where the floor is lowered, the valley sides are lowered
-            # with it, their relief scaled down towards the floor over a
-            # reach that grows with the cut (no cut faces, no edge arcs: the
-            # hillsides keep their own spurs and gullies)
-            fl_s = ndimage.gaussian_filter(floor, 2.0)
-            need_cut = ndimage.gaussian_filter1d(np.maximum(sd["zn"] - zt, 0.0), 3.0)
-            reach = np.maximum(P["pass_side_reach"], need_cut[jj] / P["pass_side_slope"])
-            cw = smoothstep(0.5, 6.0, need_cut[jj])
-            dn = spectral_noise(max(dist.shape), rng, beta=2.4, lmax=300 / dxc, lmin=50 / dxc)[:dist.shape[0], :dist.shape[1]]
-            fsc = np.clip((dist + 0.25 * reach * dn - Wc) / reach, 0.0, 1.0)    # (an uneven edge, no rings)
-            fsc = 1.0 - (1.0 - fsc * fsc * (3.0 - 2.0 * fsc)) * cw
-            new = np.where(lw & (win > fl_s), fl_s + (win - fl_s) * fsc, win)
-            # the lowered sides keep the hillside's spurs and gullies: its
-            # band-passed relief (no single-cell spikes) added back where the
-            # scaling flattened it
-            bp = np.clip(ndimage.gaussian_filter(win, 0.8) - ndimage.gaussian_filter(win, 3.5), -8.0, 8.0)
-            new = np.where(lw & (win > fl_s) & (dist > Wc),
-                           new + 0.8 * bp * (1.0 - fsc) * smoothstep(0.0, 1.0, (dist - Wc) / 60.0), new)
-            new = win - (win - new) * own
-            # fill (only along the reach that needs it): wall to wall, everything
-            # below the floor connected to the valley line, reaching into side
-            # valleys with a gentle rise
-            fm = np.zeros(new.shape, bool)
-            if need.any():
-                surf_f = floor + P["pass_trib_grad"] * np.maximum(dist - Wc, 0.0)
-                below = lw & need[jj] & (new < surf_f - 0.05) & (dist < 250.0)
-                lab, nl = ndimage.label(below)
-                on = lab[sd["iy"] - y0, sd["ix"] - x0]
-                keep = np.unique(on[on > 0])
-                fm = np.isin(lab, keep) & (lab > 0)
-                new = np.where(fm, new + (np.minimum(surf_f, new + fill_d + 5.0) - new) * own, new)
-                # a concave footslope where the raised floor meets the valley sides
-                ex = new - surf_f
-                foot = lw & ~fm & (ex > 0.0) & (ex < 40.0) & ndimage.binary_dilation(fm, iterations=8)
-                tf = np.clip(ex / 40.0, 0.0, 1.0)
-                new = np.where(foot, surf_f + ex * tf * tf * (3.0 - 2.0 * tf), new)
-                # the fill's edge softened (no sharp tub rim)
-                edge = ndimage.binary_dilation(fm, iterations=3) & ~ndimage.binary_erosion(fm, iterations=3) & lw
-                new = np.where(edge, ndimage.gaussian_filter(new, 1.5), new)
-            # the floor's core follows the designed floor exactly (cut and
-            # fill: no steps where the side shaping and the owner blend left
-            # it a few metres off, which steepen the climb near the col)
-            fw = smoothstep(1.0, 0.55, dist / Wc) * smoothstep(0.5, 0.9, own) * lw
-            new = new + (fl_s - new) * fw
-            out[y0:y1, x0:x1] = new
-            # (partly: the 4 m incision still runs a small channel down it)
-            fl = P["pass_floor_w"] * np.maximum(smoothstep(1.3, 0.8, dist / Wc) * lw, fm)
-            wfloor[y0:y1, x0:x1] = np.maximum(wfloor[y0:y1, x0:x1], fl)
-            approaches.append(dict(py=sd["py"], px=sd["px"], S=S, z=zt, saddle=zs_new, saddle0=zs,
-                                   grade=gg, cut=cut_d, fill=fill_d))
-    return out, wfloor, approaches
 
 
 @njit(cache=True)
@@ -2961,102 +2751,53 @@ def _reach(H, src, g, dx):
     return seen
 
 
-def pass_crossings(h, passes, zones, dxc):
-    """The gentlest road over each designed pass, on the final heights (8 m,
-    lightly smoothed): within 1.76 km of the col, the least grade at which
-    a winding road joins the one approach valley to the other, each where
-    its floor is 120 m below the saddle or lower (crossing_pct); and, as a
-    cross-check, joining any ground that low on either side of the line
-    through the col perpendicular to the way to each approach's far end
-    (crossing_by_line_pct, one per approach: where the valleys bend this
-    can pick up other valleys). Returns [{col_xy_m, saddle_m, crossing_pct,
-    crossing_by_line_pct}]."""
-    out = []
+def crest_crossing(h, ocean, zones, dxc):
+    """The gentlest road over the dividing ridge, on the final heights (8 m
+    grid, lightly smoothed, as round_report): the least grade (8-neighbour
+    steps, winding allowed) at which a road joins the lowland (under 30 m)
+    of one side to that of the other while staying within the ridge's span
+    (600 m in from its ends: over the crest, not round it). Returns
+    {crossing_pct, crossing_xy_m (the highest point of that road)}."""
     n = h.shape[0]
-    half = (n - 1) * PX_FINE / 2
     m = (n - 1) // 2
-    H = ndimage.gaussian_filter(h[:2 * m, :2 * m].reshape(m, 2, m, 2).mean(axis=(1, 3)), 1.0)
-    dx8 = 2 * PX_FINE
-    s = dxc / dx8
-    R = int(1760.0 / dx8)
-
-    def least(sub, A, B):
-        if not A.any() or not B.any() or not _reach(sub, A, 0.8, dx8)[B].any():
-            return None
-        lo, hi = 0.02, 0.8
-        for _ in range(12):
-            mid = 0.5 * (lo + hi)
-            if _reach(sub, A, mid, dx8)[B].any():
-                hi = mid
-            else:
-                lo = mid
-        return round(hi * 100, 1)
-    groups = []
-    for p in passes:
-        c = (round(p["py"][0] * s), round(p["px"][0] * s))
-        for g in groups:
-            if abs(g[0][0] - c[0]) < 40 and abs(g[0][1] - c[1]) < 40:
-                g[1].append(p)
-                break
+    half = (n - 1) * PX_FINE / 2
+    H = h[:2 * m, :2 * m].reshape(m, 2, m, 2).mean(axis=(1, 3))
+    land = H >= 0
+    H = np.where(land, np.maximum(ndimage.gaussian_filter(H, 1.0), 0.0), -1.0)
+    lab, nl = ndimage.label(land, structure=np.ones((3, 3)))
+    out = {"crossing_pct": None, "crossing_xy_m": None}
+    if nl == 0:
+        return out
+    main = lab == int(np.argmax(np.bincount(lab.ravel())[1:])) + 1
+    rd = zones["ridge"]
+    s = dxc / (2 * PX_FINE)
+    iy = np.clip((np.arange(m) / s).astype(int), 0, zones["d_sp"].shape[0] - 1)
+    d_sp = zones["d_sp"][np.ix_(iy, iy)]
+    a = _axial((m, m), zones["main"], 2 * PX_FINE)
+    lo = -rd["lo_m"] + 600.0
+    hi = rd["hi_m"] - 600.0
+    span = main & (a > lo) & (a < hi)
+    Hs = np.where(span, H, -1.0)
+    A = span & (H < 30.0) & (d_sp > 300.0)
+    B = span & (H < 30.0) & (d_sp < -300.0)
+    if not A.any() or not B.any() or not _reach(Hs, A, 0.8, 2 * PX_FINE)[B].any():
+        return out
+    lo_g, hi_g = 0.01, 0.8
+    for _ in range(12):
+        mid = 0.5 * (lo_g + hi_g)
+        if _reach(Hs, A, mid, 2 * PX_FINE)[B].any():
+            hi_g = mid
         else:
-            groups.append((c, [p]))
-    for (cy, cx), aps in groups:
-        y0, y1 = int(max(0, cy - R)), int(min(m, cy + R))
-        x0, x1 = int(max(0, cx - R)), int(min(m, cx + R))
-        sub = H[y0:y1, x0:x1]
-        zs = float(aps[0]["saddle"])
-        low = (sub < zs - 120.0) & (sub >= 0)
-        rec = {"col_xy_m": [round(cx * dx8 - half), round(half - cy * dx8)], "saddle_m": round(zs)}
-        # valley to valley
-        V = []
-        for p in aps[:2]:
-            mk = np.zeros(sub.shape, bool)
-            yy = np.round(np.asarray(p["py"]) * s).astype(int) - y0
-            xx = np.round(np.asarray(p["px"]) * s).astype(int) - x0
-            ok = (yy >= 0) & (yy < sub.shape[0]) & (xx >= 0) & (xx < sub.shape[1])
-            mk[yy[ok], xx[ok]] = True
-            V.append(ndimage.binary_dilation(mk, iterations=1) & low)
-        rec["crossing_pct"] = least(sub, V[0], V[1]) if len(V) == 2 else None
-        # the side-line cross-check
-        Y, X = np.mgrid[y0:y1, x0:x1]
-        byl = []
-        for p in aps[:2]:
-            vy, vx = p["py"][-1] * s - cy, p["px"][-1] * s - cx
-            vl = max(math.hypot(vy, vx), 1e-6)
-            side = ((Y - cy) * vy + (X - cx) * vx) / vl * dx8
-            byl.append(least(sub, (side > 60.0) & low, (side < -60.0) & low))
-        rec["crossing_by_line_pct"] = byl
-        out.append(rec)
-    return out
-
-
-def pass_report(h, passes, dxc, P):
-    """The pass approaches on the final 4 m heights: along each approach's
-    floor line, from the saddle down to where the floor is pass_mouth_h
-    high, the saddle height, the climb's length and mean grade and the
-    steepest grade over 200 m."""
-    out = []
-    hs = ndimage.gaussian_filter(h, 2.0)
-    s = dxc / PX_FINE
-    for p in passes:
-        S = p["S"]
-        Sd = np.arange(0.0, S[-1], 8.0)
-        yy = np.interp(Sd, S, p["py"]) * s
-        xx = np.interp(Sd, S, p["px"]) * s
-        z = ndimage.map_coordinates(hs, [yy, xx], order=1)
-        low = np.flatnonzero(z < P["pass_mouth_h"])
-        e = int(low[0]) if low.size else len(z) - 1
-        if e < 26:
-            continue
-        z = np.minimum.accumulate(z[:e + 1])          # the road never needs to climb back up
-        g200 = (z[:-25] - z[25:]) / 200.0
-        half = (h.shape[0] - 1) * PX_FINE / 2
-        out.append({"col_xy_m": [round(xx[0] * PX_FINE - half), round(half - yy[0] * PX_FINE)],
-                    "path_xy_m": [[round(xx[i] * PX_FINE - half), round(half - yy[i] * PX_FINE)]
-                                  for i in range(0, e + 1, 10)],
-                    "saddle_m": round(float(z[0])), "climb_km": round(Sd[e] / 1000.0, 2),
-                    "mean_pct": round(float((z[0] - z[-1]) / max(Sd[e], 1.0)) * 100, 1),
-                    "max200_pct": round(float(g200.max()) * 100, 1)})
+            lo_g = mid
+    out["crossing_pct"] = round(hi_g * 100, 1)
+    # where it crosses: the lowest point of the crest line on the road's
+    # network (cells reached from both sides)
+    both = _reach(Hs, A, hi_g, 2 * PX_FINE) & _reach(Hs, B, hi_g, 2 * PX_FINE) & (np.abs(d_sp) < 400.0)
+    if both.any():
+        k = int(np.argmax(np.where(both, H, -1.0)))
+        ky, kx = divmod(k, m)
+        out["crossing_xy_m"] = [round(kx * 2 * PX_FINE - half), round(half - ky * 2 * PX_FINE)]
+        out["crossing_saddle_m"] = round(float(H[ky, kx]))
     return out
 
 
@@ -3091,7 +2832,6 @@ def ridge_report(h, ocean, zones, P):
            "crest_length_km": round(high.sum() * 0.1, 1),
            "crest_share": round(high.sum() * 100.0 / max(length, 1.0), 2),
            "crest_peak_m": round(float(c[np.isfinite(c)].max())),
-           "passes_designed": len(zones["ridge"]["passes"]),
            "ends_open": [bool(e) for e in zones["ridge"]["ends"]]}
     A = mid & (d_sp > 400.0) & (h16 < 80.0)
     B = mid & (d_sp < -400.0) & (h16 < 80.0)
@@ -3151,7 +2891,7 @@ def generate(args, P, theme):
         + (f"; volcano {'joined' if v['joined'] else 'separate'}, rim {v['H']:.0f} m, "
            f"coast radius {v['r_c'] / 1000:.1f} km" if v else "; no volcano")
         + f"; ridge ends {'open' if rd['ends'][0] else 'closed'}/{'open' if rd['ends'][1] else 'closed'}, "
-          f"{len(rd['passes'])} pass(es)")
+          f"way round level {rd['level']} ({RIDGE_LEVELS[rd['level']]}), no designed passes")
     s_c = zones["s_c"]
     n2 = min(P["steps_pinned"], P["steps"] - 1)
     hp, _, _, _ = evolve(h0, ocean_p, U, K, zones["kd"], P["G"], s_c, dxc, P["steps"] - n2, P["dt"], P["a_c"],
@@ -3194,16 +2934,13 @@ def generate(args, P, theme):
     hc, lift, lower = ensure_ridge(hc, ocean_c, zones, P, dxc)
     log(f"ridge relief scaled x{lift:.2f} where the crest was low, x{lower:.2f} where high "
         f"(cap {rd['crest_max']:.0f} m)")
-    hc, w_pass, passes = pass_valleys(hc, ocean_c, zones, dxc, P, seed)
     hc, ocean_c, plat_info = plateau_table(hc, ocean_c, zones, dxc, P, seed)
-    if passes:
-        log("pass approaches: " + ", ".join(f"saddle {p['saddle0']:.0f}->{p['saddle']:.0f} m, "
-                                            f"floor <= {p['grade'] * 100:.1f} %, cut {p['cut']:.0f} m, fill {p['fill']:.0f} m"
-                                            for p in passes))
     hc0 = hc
     hc, w_bp = alluvial_fill(hc0, ocean_c, zones, dxc, P, seed)
-    hc, w_bp, n_boost, ocean_c = ensure_route_round(hc0, ocean_c, zones, dxc, P, seed, w_bp,
-                                           [(p["py"][0], p["px"][0]) for p in passes])
+    n_boost = 0
+    if rd["round"]:
+        # (the way round only where the level has one)
+        hc, w_bp, n_boost, ocean_c = ensure_route_round(hc0, ocean_c, zones, dxc, P, seed, w_bp)
     if plat_info:
         # the tableland is finished: no plain fill or footslope on it (they
         # would bend its way up into steps)
@@ -3216,7 +2953,7 @@ def generate(args, P, theme):
         Image.fromarray(colorize(hc, dxc)).save(f"{args.out}_dbg1_evolved.png")
     hc, flat_c = valley_floors(hc, ocean_c, held | (w_bp > 0.9), zones["mtn"], P, dxc,
                                dbg=args.out if args.debug else None)
-    flat_c = np.maximum(np.maximum(flat_c, w_bp), w_pass)
+    flat_c = np.maximum(flat_c, w_bp)
     if plat_info:
         flat_c = np.maximum(flat_c, 0.8 * plat_info["spur"])
     ocean_c = open_diagonals(ocean_c)
@@ -3239,12 +2976,18 @@ def generate(args, P, theme):
     w_rid = white_noise(n, rng)
     # the hills and the ridge are sampled through a smooth ~isl_warp
     # displacement (own random stream): straight threshold-slope crests and
-    # spurs bend; plains and pass floors stay put
+    # spurs bend; plains stay put
     disp = None
     if P["isl_warp"] > 0:
         wrng = _rng(seed, 0xA4)
         flat_d = ndimage.maximum_filter(np.clip(flat_c, 0.0, 1.0), size=int(2 * 150.0 / dxc) + 1)
-        wgt = smoothstep(0.15, 0.5, zones["hill"] + zones["spine"]) * (1.0 - flat_d) * P["isl_warp"] / dxc
+        # (none near the map edges: a displaced coast must not move into the
+        # edge band, isl_edge_keep)
+        yc_, xc_ = np.mgrid[0:nc, 0:nc] * dxc
+        e_c = np.minimum(np.minimum(xc_, (nc - 1) * dxc - xc_), np.minimum(yc_, (nc - 1) * dxc - yc_))
+        del yc_, xc_
+        wgt = (smoothstep(0.15, 0.5, zones["hill"] + zones["spine"]) * (1.0 - flat_d) * P["isl_warp"] / dxc
+               * smoothstep(P["isl_edge_keep"] + 100.0, P["isl_edge_keep"] + 700.0, e_c))
         wgt = ndimage.gaussian_filter(wgt, 4.0)
         disp = np.stack([spectral_noise(nc, wrng, beta=3.0, lmax=1600 / dxc, lmin=400 / dxc) * wgt
                          for _ in range(2)])
@@ -3297,7 +3040,7 @@ def generate(args, P, theme):
 
     # 7. tombolos, then the sea floor and the harbours
     avoid = ndimage.binary_dilation(vfoot, iterations=100) if v else None
-    h, ocean, n_tomb = tombolos(h, ocean, avoid, PX_FINE, P, seed)
+    h, ocean, n_tomb, necks = tombolos(h, ocean, avoid, PX_FINE, P, seed)
     h, ocean = keep_channels(h, ocean, PX_FINE, P)
     # a site (village, industry) on every other island
     excl = ndimage.binary_dilation(vfoot, iterations=25) if v else np.zeros(h.shape, bool)
@@ -3345,6 +3088,13 @@ def generate(args, P, theme):
                 # (room for the island, its terrace (a site) and a channel: in
                 # the karst bay, or else at its edge)
                 need = 2.0 * P["isl_hong_r_min"] + P["isl_hong_site"] + P["isl_hong_channel"]
+                # (and the map edges: its room ends isl_edge_keep short of them)
+                pc4 = PX_FINE * 4
+                yy4, xx4 = np.mgrid[0:dz.shape[0], 0:dz.shape[1]] * pc4
+                side4 = (n - 1) * PX_FINE
+                dz = np.minimum(dz, np.minimum(np.minimum(xx4, side4 - xx4), np.minimum(yy4, side4 - yy4))
+                                - P["isl_edge_keep"])
+                del yy4, xx4
                 sc = np.where(zk[::4, ::4] > 0.6, dz, 0.0)
                 if float(sc.max()) - 150.0 < need:
                     wide = ndimage.binary_dilation(zk[::4, ::4] > 0.3, iterations=int(1500.0 / (PX_FINE * 4)))
@@ -3411,28 +3161,30 @@ def generate(args, P, theme):
     # water at least 0.1 m deep, land at least 0.1 m high: the 16-bit
     # heightmap cannot turn a near-zero cell to the other side
     h = np.where(h < 0, np.minimum(h, -0.1), np.maximum(h, 0.1))
+    # sea on every edge: no land within isl_edge_keep of them (every stage
+    # keeps clear; this is the check)
+    ke = int(P["isl_edge_keep"] / PX_FINE)
+    eb = np.zeros(h.shape, bool)
+    eb[:ke, :] = eb[-ke:, :] = eb[:, :ke] = eb[:, -ke:] = True
+    edge_land = float((eb & (h >= 0)).sum()) * PX_FINE ** 2 / 1e6
+    if edge_land > 0:
+        log(f"WARNING: {edge_land:.3f} km^2 of land within {P['isl_edge_keep']:.0f} m of the map edges")
+    del eb
 
     # 10. report and export
     rep = ridge_report(h, ocean, zones, P)
-    pass_stats = pass_report(h, passes, dxc, P)
-    rep.update(round_report(h, ocean, passes, dxc))
-    log(f"way round (cols blocked): lowland joined at {rep.get('round_grade_pct')} %, "
-        f"lowland parts at 8 %: {rep.get('round_parts_8pct')}")
-    crossings = pass_crossings(h, passes, zones, dxc)
-    if crossings:
-        log("pass crossings (gentlest winding road, 4 m data): " + ", ".join(
-            f"col {q['saddle_m']} m: {q['crossing_pct']} % (by side lines {q['crossing_by_line_pct']})"
-            for q in crossings))
+    rep.update(round_report(h, ocean, zones, dxc))
+    rep.update(crest_crossing(h, ocean, zones, dxc))
+    rep["way_round_level"] = int(rd["level"])
+    log(f"way round level {rd['level']} ({RIDGE_LEVELS[rd['level']]}): "
+        f"over the crest at {rep.get('crossing_pct')} % (lowest saddle {rep.get('lowest_saddle_m')} m); "
+        f"round it (crest zone blocked) {rep.get('round_grade_pct')} %, lowland parts at 8 %: {rep.get('round_parts_8pct')}")
     pad_stats = pad_report(h, ocean, pads, PX_FINE)
     plat_stats = plateau_report(h, ocean, plat_info, PX_FINE)
     if plat_stats:
         log(f"plateau island: {plat_stats}")
     log("island sites: " + "; ".join(f"{q['island_km2']} km^2: {q['slope150_pct']} % within 150 m, "
                                      f"{q['water_m']} m from the water" for q in pad_stats))
-    if pass_stats:
-        log("pass approaches at 4 m: " + "; ".join(f"saddle {q['saddle_m']} m, climb {q['climb_km']} km at "
-                                                   f"{q['mean_pct']} % (steepest 200 m {q['max200_pct']} %)"
-                                                   for q in pass_stats))
     # the interior/mountain biome follows the terrain (height, feathered),
     # not the layout's zones
     mrng = _rng(seed, 0x317)
@@ -3457,8 +3209,6 @@ def generate(args, P, theme):
                   {"mtn": mtn_f, "plat": np.maximum(np.maximum(plat_f, isl_f), hong), "volcano": vland,
                    "islands": isl}, {
                       "sea_level_rise_m": round(rise, 1),
-                      "pass_approaches": pass_stats,
-                      "pass_crossings": crossings,
                       "way_round_terraces_xy_m": [[round(x - half), round(half - y)]
                                                   for x, y in zones.get("terraces", [])],
                       "island_sites": pad_stats,
@@ -3468,11 +3218,13 @@ def generate(args, P, theme):
                       "volcano": vol_stats,
                       "plateau_island_xy_m": None if pl is None else [round(pl["cx"] - half), round(half - pl["cy"])],
                       "tombolos": n_tomb,
+                      "tombolos_xy_m": [[round(x - half), round(half - y)] for x, y in necks],
                       "karst_islets_xy_m": None if karst_xy is None else
                       [round(karst_xy[0] - half), round(half - karst_xy[1])],
                       "lagoon_island": bool(hong.any()),
                       "coral_cays_xy_m": [[round(x - half), round(half - y)] for x, y in cays],
                       "water_bodies": int(nw),
+                      "edge_land_km2": round(edge_land, 3),
                       "deep_harbours_xy_m": [[round(x * PX_FINE - half), round(half - y * PX_FINE)]
                                              for x, y in sites],
                       "islets_layer_km2": round(float(isl.sum()) * PX_FINE ** 2 / 1e6, 2),
