@@ -21,13 +21,13 @@ ISLAND_PARAMS = {
     "isl_bend": 0.45,           # banana bend of the main island (share of its half-width)
     "isl_spine_off": 0.3,       # ridge spine offset towards the steep side (share of the half-width)
     "isl_spine_w_steep": 0.42,  # uplift falls off over this share of the half-width on the steep side ...
-    "isl_spine_w_broad": 0.85,  # ... and this on the broad side (coastal plain beyond)
-    "isl_u_spine": 7.2e-4,      # uplift (m/yr) on the spine crest (peaks ~400-700 m after the relief raise)
+    "isl_spine_w_broad": 0.75,  # ... and this on the broad side (coastal plain beyond)
+    "isl_u_spine": 6.6e-4,      # uplift (m/yr) on the spine crest (peaks ~550-750 m after the relief raise and cap)
     "isl_u_hill": 1.45e-4,      # uplift of the hill massifs
     "isl_u_low": 1.0e-5,        # uplift of the coastal plain
     "isl_saddle_depth": 0.15,   # share of the spine uplift missing at saddles (passes)
-    "isl_plain_frac": 0.45,     # outer share of the broad side that is coastal plain
-    "isl_frac_low": 0.42,       # share of the rest of the main island in lowland basins
+    "isl_plain_frac": 0.58,     # outer share of the broad side that is coastal plain
+    "isl_frac_low": 0.52,       # share of the rest of the main island in lowland basins
     "isl_plain_gaps": 0.35,     # share of the broad side's plain band where hill spurs come down between plains
     "isl_bench_w": 350.0,       # a coastal bench this wide (m) runs along the broad side, joining its plains
     "isl_pocket_q": 0.6,        # pocket plains on the steep side's outer part where a noise > ~this
@@ -47,25 +47,47 @@ ISLAND_PARAMS = {
     "isl_plateau_h_low_max": 40.0,
     "isl_plateau_h_high_min": 170.0, # ... and on the up-tilted side, m)
     "isl_plateau_h_high_max": 260.0,
-    "isl_plateau_cliff_deg": 48.0,  # threshold slope of its escarpment (up-tilted side only)
+    "isl_plateau_cliff_deg": 52.0,  # threshold slope of its escarpment and its sea cliffs (up-tilted side)
+    "isl_plateau_top_min": 300.0,   # after the evolution it is rebuilt as a tilted tableland this high (m) ...
+    "isl_plateau_top_max": 460.0,
+    "isl_plateau_rel": 0.08,    # ... keeping this share of the evolution's dissection (dry valleys, hills) ...
+    "isl_plateau_edge_low": 0.8,  # ... falling to the sea at this slope on its low side (cliffs on the other)
     # the dividing ridge of the main island
     "ridge_both_open": 0.0,     # share of seeds where both ends drop to a lowland gap (else one)
-    "ridge_end_min": 0.8,       # an open end starts to drop at this share of the half-length ...
-    "ridge_end_max": 0.92,      # ... (it is down 0.12 further on)
-    "ridge_gap_min": 0.17,      # an open end stops at least this far (share of the half-length) short of the tip
+    "ridge_end_min": 0.72,      # an open end starts to drop at this share of the half-length ...
+    "ridge_end_max": 0.84,      # ... (it is down 0.12 further on)
+    "ridge_gap_min": 0.2,       # an open end stops at least this far (share of the half-length) short of the tip
     "ridge_tip_massif": 0.5,    # beyond the gap the tip rises again into hills on this share of the open ends
     "ridge_wrap": 0.3,          # at an open end, a coastal strip along the steep side reaches this far in
                                 #   (share of the half-length), joining the way round to that side's bays ...
     "ridge_wrap_w": 700.0,      # ... this wide (m)
     "ridge_p0": 0.2,            # probability of no pass ...
     "ridge_p1": 0.5,            # ... of one pass (else two)
-    "ridge_pass_depth": 0.5,    # share of the ridge uplift missing at a pass ...
-    "ridge_pass_w": 650.0,      # ... over this half-length along the ridge (m)
+    "ridge_pass_depth": 0.65,   # share of the ridge uplift missing at a pass ...
+    "ridge_pass_hill": 0.5,     # ... and of the hill uplift round the ridge line ...
+    "ridge_pass_w": 520.0,      # ... over this half-length along the ridge (m)
+    "ridge_closed_end": 0.96,   # a closed end runs out to a headland: the ridge drops from this share of the half-length
     "ridge_crest_min": 440.0,   # the crest is raised where it falls below this (coarse grid, m) ...
-    "ridge_pass_min": 250.0,    # ... and the passes below this
-    "pass_valley_w": 160.0,     # pass approaches: their aggraded floors reach this far from the valley line (m) ...
-    "pass_mouth_h": 25.0,       # ... from the saddle down to where the valley reaches this height (m)
+    "ridge_pass_min": 250.0,    # ... and the passes below this ...
+    "ridge_crest_max_min": 660.0,  # ... and lowered where it stands above a cap drawn per seed in this range
+    "ridge_crest_max_max": 770.0,  #   (coarse grid; the 4 m stages take off ~30-40 m more)
     "ridge_bump_w": 900.0,      # ... by scaling the relief, fading over this (m, e-folding) across the ridge line
+    # pass approach valleys: the floor cut down (never raised) so it climbs at most pass_grade ...
+    "pass_col_min": 235.0,      # the passes' cols are first scaled into this range (coarse grid, m) ...
+    "pass_col_max": 300.0,
+    "pass_grade": 0.085,
+    "pass_grade_top": 0.13,     # ... up to this (the track maximum) over the first pass_top_len below the col ...
+    "pass_top_len": 450.0,
+    "pass_fill_max": 60.0,      # ... or raised by at most this (m) where it drops faster below the saddle
+                                #   (a side that still cannot make pass_grade climbs more steeply) ...
+    "pass_trib_grad": 0.04,     # ... the fill reaching into side valleys rising this steeply (m/m) ...
+    "pass_room": 2800.0,        # passes where hill country reaches this far (m) across the ridge line on both sides
+    "pass_saddle_min": 225.0,   # ... but the saddle stays at least this high (a side too short climbs more steeply)
+    "pass_mouth_h": 25.0,       # ... the climb counts from where the valley floor is this high (m)
+    "pass_floor_w0": 45.0,      # floor half-width under the saddle (m) ...
+    "pass_floor_w1": 110.0,     # ... and 1.5 km down the valley (+-30 % along it)
+    "pass_floor_dish": 2.0,     # the floor rises this much (m) to its edges ...
+    "pass_side_slope": 0.4,     # ... then its sides at this slope into the natural valley sides
     # alluvial plains: a fill surface rising inland, the hills stand out of it
     "fill_plain_grad": 7.0e-3,  # its rise inland (m/m; varies +-50 % along the coast, half on the windward side) ...
     "fill_low_boost": 14.0,     # ... raised this much (m) in the lowland basins and the ridge's end gap ...
@@ -94,6 +116,16 @@ ISLAND_PARAMS = {
     "sat_apron_r": 300.0,       # islets at least this big (paleo radius, m) stand on a flat apron (village, industry)
     "sat_gap_min": 350.0,       # distance of the islets from the main island's paleo coast (m)
     "sat_gap_max": 2500.0,
+    # a site on every other island: a terrace (raised beach / marine bench) on its flank
+    "pad_min_area": 0.15e6,     # islands from this area (m^2) ...
+    "pad_r": 155.0,             # ... get a flat terrace at least this radius (m; lobed, never narrower) ...
+    "pad_r_min": 120.0,         #   (smaller where the island is too small, none under this) ...
+    "pad_shore": 60.0,          # ... whose edge keeps this far from the water (m) ...
+    "pad_ramp": 0.08,           # ... and stands no higher than a ramp this steep reaches from the shore ...
+    "pad_tilt": 0.015,          # ... tilted seawards this much (m/m) ...
+    "pad_blend": 130.0,         # ... a riser / ramp this wide (m) to the natural ground
+    "pad_spread_h": 6.0,        # ... spreading over ground up to this much (m) above it (follows the contours)
+    "pad_ok": 0.09,             # islands with this mean slope within 150 m of a point are flat enough already
     # sea-level rise and infill
     "infill_w": 300.0,          # sea arms narrower than this (m) ...
     "infill_cove": 300.0,       # ... are silted up beyond a cove this long (m)
@@ -153,9 +185,12 @@ ISLAND_PARAMS = {
     "beach_ridge_h": 0.35,      # beach ridges and swales near the shore: half-height (m) ...
     "beach_ridge_l": 110.0,     # ... and spacing (m)
     "plain_swell_h": 0.5,       # faint undulation inland (m)
+    "land_pit_grad": 2.0e-3,    # closed hollows on land are filled with this slope towards their outlet (m/m)
+    "land_pit_grad_hill": 0.06, # ... on steep ground rising this steeply from the outlet (no flat discs on hillsides)
     # beaches
     "beach_slope": 0.025,       # low shores rise at most this steeply from the waterline ...
     "beach_h": 6.0,             # ... where the land is lower than this (m)
+    "beach_h0": 2.5,            # ... fully below this height, fading out up to beach_h (no step behind the beach)
     # sea floor: fringing reefs and clear deep water
     "reef_w_min": 80.0,         # reef flat width from the shore (m) ...
     "reef_w_max": 400.0,
@@ -172,7 +207,7 @@ ISLAND_PARAMS = {
     "sea_deep_min": 32.0,       # ... the deep water, this deep (m) ...
     "sea_deep_max": 58.0,
     "sea_rock_d": 9.0,          # extra inshore depth off rocky shores (m)
-    "isl_harbour_depth": 16.0,  # natural deep-water harbours (the volcano strait or a sheltered bay)
+    "isl_harbour_depth": 21.0,  # natural deep-water harbours (the volcano strait or a sheltered bay)
     "isl_harbour_r": 800.0,
     # karst islets (Phang Nga Bay) in the most sheltered bay
     "isl_karst": 1,             # 0: none
@@ -189,6 +224,7 @@ ISLAND_PARAMS = {
     "isl_cays": 2,
     "isl_cay_d_min": 900.0,     # their distance from the nearest island (m)
     "isl_cay_d_max": 2600.0,
+    "isl_warp": 70.0,           # hills and ridge sampled through a smooth displacement this big (m, std) at 4 m
     # biome layers
     "mtn_biome_h": 400.0,       # the interior (mountain) biome above about this height (feathered)
     "islet_max_h": 150.0,       # islands layer: only islets up to this height (the import scales heights under it)
@@ -196,7 +232,7 @@ ISLAND_PARAMS = {
 
 # shared parameters the theme sets differently from the ria coast
 ISLAND_OVERRIDES = {
-    "relief_k_mtn": 1.3,        # the spine: a little more than the ria coast's range
+    "relief_k_mtn": 1.2,        # the spine: a little more than the ria coast's range (1.15)
     "slr_min": 5.0,             # always some drowned valley mouths
     "relief_k_hill": 1.35,      # hills: a little less raised than on the ria coast (more flat land)
     "s_c_deg": 31.0,            # threshold hillslope (the ria coast: 33)
