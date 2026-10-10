@@ -480,7 +480,7 @@ COVER_R = 2500.0               # land within this of a town or industry counts a
 GAP_GOAL = 3000.0              # fill dead zones until no land is farther than this ...
 MAX_FILL = 8                   # ... with at most this many extra industries
 VILLAGES_ISL = 3               # islands: at most this many upland villages (>= 2.5 km from towns)
-DEMAND_FILL_ISL = 4            # islands theme, demand mode: at most this many such raw inputs (chain inputs only)
+DEMAND_FILL_ISL = 6            # islands theme, demand mode: at most this many such raw inputs (chain inputs only)
 DX = 16.0                      # analysis grid (m)
 C = int(DX / PX_FINE)          # fine pixels per analysis cell
 R_SEA = 80.0                   # water narrower than 2 * R_SEA is river (or a ria finger)
@@ -2114,8 +2114,13 @@ def find_sites(T, R, rng):
     if len(cells):
         for c, gd in nms(cells, g[heads & (near_mouth > 2000)], 2000.0, 12):
             kind = "bayhead" if gd >= 2000 else "cove"
-            add(kind, c, SITES[kind][2] * min(1.3, (gd / 2500) ** 0.3), f"{gd / 1000:.1f} km into the bay",
-                pref=np.exp(-T.d_sea / 600))
+            if (not add(kind, c, SITES[kind][2] * min(1.3, (gd / 2500) ** 0.3), f"{gd / 1000:.1f} km into the bay",
+                        pref=np.exp(-T.d_sea / 600)) and not rivers):
+                for check in ("village", "village_r"):   # islands: a fishing village where only a village fits
+                    if add("fishing", c, SITES["fishing"][2], f"cove fishing village {gd / 1000:.1f} km into the bay",
+                           ok=village_mask(T, check == "village_r") & (T.d_water >= TOWN["shore"]),
+                           pref=np.exp(-T.d_sea / 400), r_m=700.0, check=check, shore_road=True):
+                        break
     # karst-bay towns: on the mainland shore facing each island archipelago
     for k, arch in enumerate(T.archipelagos):
         d_a = edt(arch["mask"])
@@ -3697,6 +3702,15 @@ def fill_coverage(T, P, towns):
                     ok = True
                     break
             P.ship_land, P._landing = None, None
+            if not ok and P.placed["fishing_grounds"] and T.d_sea[g] <= 2000:   # a rocky headland: its fishing
+                if P.place("fishing_grounds", 1, near=np.where(dg <= 2500, np.exp(-(dg / 1200) ** 2), 0.0),
+                           quiet=True):
+                    c = P.placed["fishing_grounds"][-1][:2]
+                    added.append(("fishing_grounds", c, ZONE_NAMES.get(z, "?")))
+                    log(f"  dead zone {d.flat[k] / 1000:.1f} km from anything ({ZONE_NAMES.get(z, '?')}), no land "
+                        f"site: +fishing_grounds off it at {T.xy(*c)}")
+                    sl, d2 = window(T.h.shape, *g, int(2000 / DX))
+                    tried[sl] |= d2 <= 2000 ** 2     # (water industries do not count as cover: move on)
         if not ok:
             sl, d2 = window(T.h.shape, *g, int(2000 / DX))
             tried[sl] |= d2 <= 2000 ** 2
