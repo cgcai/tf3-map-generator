@@ -646,8 +646,8 @@ def plateau_table(hc, ocean_c, zones, dxc, P, seed):
     rng = _rng(seed, 0x9A7)
     nc = hc.shape[0]
     # the outline: smoothed and lobed, inside the plateau's own footprint
-    lob = spectral_noise(nc, rng, beta=2.8, lmax=1200 / dxc, lmin=250 / dxc, pad=1.3)
-    f = ndimage.gaussian_filter(pm0 * 1.0, 170.0 / dxc) + 0.1 * lob
+    lob = spectral_noise(nc, rng, beta=2.6, lmax=1200 / dxc, lmin=180 / dxc, pad=1.3)
+    f = ndimage.gaussian_filter(pm0 * 1.0, 150.0 / dxc) + P["plateau_lobe"] * lob
     room = ndimage.binary_dilation(pl["mask"], iterations=int(150.0 / dxc)) & ~(~ocean_c & ~pm0)
     land = (f > 0.5) & room
     lab, nl = ndimage.label(land)
@@ -681,7 +681,11 @@ def plateau_table(hc, ocean_c, zones, dxc, P, seed):
     top_hi = min(top_hi, P["plateau_ramp"] * L_t / 1.8)
     pw = float(np.clip(P["plateau_ramp"] * L_t / top_hi, 1.6, 2.4))
     z_blk = top_hi * (1.0 - (1.0 - tl) ** pw)
-    up = smoothstep(0.65, 0.9, tl)
+    # cliffs only along parts of the up-tilted side (elsewhere the edge is a
+    # dissected slope): a noise along the rim decides
+    rim_n = spectral_noise(nc, _rng(seed, 0x9A8), beta=2.6, lmax=1800 / dxc, lmin=350 / dxc, pad=1.3)
+    rim_n /= float(rim_n[land].std()) + 1e-9
+    up = smoothstep(0.65, 0.9, tl) * smoothstep(-0.6, 0.4, rim_n)
     # the town site: the middle of the upper half, where the karst is calmer
     s_e = P["isl_plateau_edge_low"] + (math.tan(math.radians(P["isl_plateau_cliff_deg"]))
                                         - P["isl_plateau_edge_low"]) * up
@@ -695,6 +699,9 @@ def plateau_table(hc, ocean_c, zones, dxc, P, seed):
     # rolling karst on the top, dry valleys shallow there and deeper down
     # the flank, where they part it into broad spurs
     dv = P["plateau_dry_valley"] * (0.5 + 2.5 * (1.0 - tl) ** 1.5) * vw * (0.4 + 0.6 * calm)
+    # ... and valleys cutting back into the rim all round where the drainage
+    # leaves the top (bays and spurs in the edge, not a smooth puck)
+    dv = dv + P["plateau_rim_valley"] * vw * (1.0 - smoothstep(0.0, 450.0, dco)) * (0.4 + 0.6 * calm)
     sg = 300.0 / dxc
     hs = ndimage.gaussian_filter(np.where(land, hc, 0.0), sg) / np.maximum(ndimage.gaussian_filter(land * 1.0, sg), 1e-3)
     rel = np.clip(hc - hs, -50.0, 40.0)
@@ -793,10 +800,13 @@ def transgress_islands(h, ocean_p, sea_frac, land_extra, P):
     return np.where(ocean, h, hf) - rise, ocean, rise
 
 
-def _open(mask, r):
-    """Morphological opening by a disk of radius r cells (via distance transforms)."""
-    core = ndimage.distance_transform_edt(mask) > r
-    return (ndimage.distance_transform_edt(~core) <= r) & mask
+def _open_noisy(mask, r, nz, amp=0.35):
+    """An opening by a disk whose radius (r cells) wanders with the field nz
+    (std ~1) by +-amp: the kept water ends in irregular coves, not in
+    semicircles."""
+    rr = r * np.clip(1.0 + amp * nz, 0.4, 1.8)
+    core = ndimage.distance_transform_edt(mask) > rr
+    return (ndimage.distance_transform_edt(~core) <= rr) & mask
 
 
 def _main_water(ocean):
@@ -826,6 +836,10 @@ def inlet_infill(hc, ocean, drowned, plain, dxc, seed, P):
     h = hc.copy()
     oc = ocean.copy()
     z0 = P["infill_z0"]
+    # (the coves left at the fills' and arms' ends: irregular, not round)
+    on_rng = _rng(seed, 0xBA2)
+    onz = spectral_noise(ny, on_rng, beta=2.4, lmax=900 / dxc, lmin=120 / dxc, pad=1.3)
+    onz /= float(onz.std()) + 1e-9
 
     # (0) strand plain, where it joins land that stayed dry
     fill = drowned & (plain > 0.5)
@@ -867,7 +881,7 @@ def inlet_infill(hc, ocean, drowned, plain, dxc, seed, P):
             # the drowned valley floor there (the deepest part across the bay)
             d_l = min(float(np.quantile(dw[ring], 0.9)), P["bay_depth_max"])
         f = ow & dwn & (dw <= d_l) & (gd < 1.6 * L)
-        f = _open(f, P["bay_open"] / 2 / dxc) | (f & (gd < 2.5 * dxc))
+        f = _open_noisy(f, P["bay_open"] / 2 / dxc, onz[y0:y1, x0:x1]) | (f & (gd < 2.5 * dxc))
         lab, nl = ndimage.label(f)
         if lab[ry - y0, rx - x0] == 0:
             continue
@@ -889,7 +903,7 @@ def inlet_infill(hc, ocean, drowned, plain, dxc, seed, P):
     oc &= ~fill
 
     # (2) narrow arms (dead ends only), beyond a short cove
-    wide = _open(oc, P["infill_w"] / 2 / dxc)
+    wide = _open_noisy(oc, P["infill_w"] / 2 / dxc, onz)
     narrow = oc & ~wide
     if narrow.any():
         seeds = np.flatnonzero(wide.ravel())
@@ -1313,7 +1327,16 @@ def tombolos(h, ocean, avoid, px, P, seed):
     sizes[0] = 0
     order = np.argsort(-sizes)
     big = [int(b) for b in order[:3] if sizes[b] * px * px > 4e6] or [int(order[0])]
-    cand = [i for i in range(1, nl + 1) if i not in big and 0.08e6 < sizes[i] * px * px < 4e6]
+    # (islets big enough to anchor a neck, and not long thin ridges: those
+    # tied on read as long arms and hooks)
+    def _elong(i):
+        ys_, xs_ = np.nonzero(lab == i)
+        if ys_.size < 10:
+            return 99.0
+        ev = np.linalg.eigvalsh(np.cov(np.vstack([ys_, xs_])))
+        return math.sqrt(max(ev[1], 1e-9) / max(ev[0], 1e-9))
+    cand = [i for i in range(1, nl + 1) if i not in big and P["tombolo_islet_min"] < sizes[i] * px * px < 4e6]
+    cand = [i for i in cand if _elong(i) <= P["tombolo_elong_max"]]
     if not cand:
         return h, ocean, 0, []
     bigm = np.isin(lab, big)
@@ -1338,7 +1361,7 @@ def tombolos(h, ocean, avoid, px, P, seed):
         L = np.hypot(*(b - a)) * px
         dirv = (b - a) / max(np.hypot(*(b - a)), 1e-9)
         nrm = np.array([-dirv[1], dirv[0]])
-        bow = rng.choice([-1.0, 1.0]) * rng.uniform(0.1, 0.2) * L / px
+        bow = rng.choice([-1.0, 1.0]) * rng.uniform(0.1, 0.2) * L / px * P["tombolo_bow"]
         # a broad sandy isthmus, a neck of land with room for a town (Phi
         # Phi Don, Ton Sai), never a thin sand bar
         isthmus = True
@@ -1817,13 +1840,13 @@ def hong_island(h, ocean, cx, cy, rng, P, room=1e9):
         return f
 
     nz = spectral_noise(k, rng, beta=2.5, lmax=400 / px, lmin=60 / px)[:ny, :nx]
-    hr = harm(0.2, 8)
+    hr = harm(rng.uniform(0.15, 0.35), 8)
     island = ndimage.binary_fill_holes(r / (R * (1.0 + hr)) + 0.08 * nz < 1.0)
     # the lagoon, off-centre towards the island's thin side
     tl = rng.uniform(-math.pi, math.pi)
-    off = rng.uniform(0.25, 0.4) * R
+    off = rng.uniform(0.1, 0.5) * R
     lx, ly = off * math.cos(tl), off * math.sin(tl)
-    Rl = rng.uniform(0.28, 0.4) * R
+    Rl = rng.uniform(0.18, 0.42) * R
     rl = np.hypot(X - lx, Y - ly)
     thl = np.arctan2(Y - ly, X - lx)
     hl = np.zeros_like(thl)
@@ -2009,8 +2032,14 @@ def _islet_apron(hw, mw, dw, labw, k, org, px, P, rng):
     u = ((Yi - ay) * uy + (Xi - ax) * ux) * px            # across the shore (seawards)
     v = (-(Yi - ay) * ux + (Xi - ax) * uy) * px           # along it
     pn = spectral_noise(max(ny, nx), rng, beta=2.5, lmax=250 / px, lmin=40 / px)[:ny, :nx]
-    e = np.hypot(v / P["pad_apron_l"], u / P["pad_apron_w"]) + 0.1 * pn
-    z = np.where(e < 1.0, 1.0 + 2.0 * (1.0 - e * e), 1.0 - 25.0 * (e - 1.0))
+    dn = spectral_noise(max(ny, nx), rng, beta=2.2, lmax=120 / px, lmin=24 / px)[:ny, :nx]
+    # a cuspate foreland: widest along the old shore, narrowing to a blunt
+    # point seawards, with low dunes and beach ridges (vegetated, not one
+    # bare sand flat)
+    un = np.clip(u / P["pad_apron_w"], 0.0, 1.0)
+    e = np.maximum(np.abs(v) / (P["pad_apron_l"] * (1.0 - 0.65 * un)), np.abs(u) / P["pad_apron_w"]) + 0.1 * pn
+    z = np.where(e < 1.0, 2.0 + 2.5 * (1.0 - e * e) + 1.2 * np.clip(dn, -1.0, 1.5) * (1.0 - e),
+                 2.0 - 25.0 * (e - 1.0))
     ok = (d_other >= P["pad_apron_gap"]) & (e_map >= P["isl_edge_keep"] + 50.0)
     hw = np.where(ok & (z > hw), z, hw)
     lab2, _ = ndimage.label(hw >= 0, structure=np.ones((3, 3)))
@@ -2809,6 +2838,80 @@ def _raise_relief_zoned(hc, order, rcv, A, zones, keep, P):
     return hc
 
 
+def crenulate_coast(hc, ocean_c, w, zones, dxc, P, seed):
+    """The plains' coasts, crenulated (smooth fills and contours leave
+    rounded lobes): along the shore of the plains (weight w) the land is
+    nudged up and down by a band-limited noise (coves and low points every
+    few hundred metres), where a hill spur comes within reach of the sea it
+    runs out to a small rocky headland, and where a valley's drainage
+    (>= cren_mouth_a) reaches the shore a short funnel-shaped notch opens.
+    The other islands and the plateau are left. Returns heights and sea."""
+    rng = _rng(seed, 0xC2E)
+    ny, nx = hc.shape
+    land = ~ocean_c
+    mainl = land & zones["main_land"]
+    d_sea = ndimage.distance_transform_edt(land) * dxc
+    d_land = ndimage.distance_transform_edt(ocean_c) * dxc
+    nz = spectral_noise(ny, rng, beta=2.2, lmax=900 / dxc, lmin=150 / dxc, pad=1.3)
+    nz /= float(nz.std()) + 1e-9
+    plainy = ndimage.gaussian_filter(np.where(mainl, w, 0.0), 2.0)
+    near_l = mainl & (d_sea < P["cren_w"]) & (hc < 8.0) & (plainy > 0.4)
+    near_o = ocean_c & (d_land < 0.6 * P["cren_w"]) & (hc > -4.0)
+    near_o &= ndimage.binary_dilation(near_l, iterations=int(0.6 * P["cren_w"] / dxc) + 1)
+    fade = np.where(land, 1.0 - d_sea / P["cren_w"], 1.0 - d_land / (0.6 * P["cren_w"]))
+    # (biased a little upwards: the plain's land is low near the shore and
+    # would otherwise lose more to the sea than it gains)
+    out = np.where(near_l | near_o, hc + P["cren_h"] * (nz + 0.3) * np.clip(fade, 0.0, 1.0), hc)
+    # spurs running out to the sea: hill ground within cren_spur of the
+    # shore, across the plain, extended to a low headland
+    hill = mainl & (hc > 25.0)
+    d_hill, (iy, ix) = ndimage.distance_transform_edt(~hill, return_indices=True)
+    d_hill = d_hill * dxc
+    spur = (near_l | near_o) & (d_hill < P["cren_spur"]) & (nz > 0.3)
+    rise = np.clip(hc[iy, ix] * 0.25 * (1.0 - d_hill / P["cren_spur"]), 0.0, 15.0)
+    out = np.where(spur, np.maximum(out, np.minimum(rise, 2.0 + 0.04 * (P["cren_spur"] - d_hill))), out)
+    # river-mouth notches where valleys reach the plain's shore
+    hf, order, _ = priority_flood(hc.ravel(), ocean_c.ravel(), ny, nx, 1e-4)
+    rcv, _, A = flow_routing(hf, ocean_c.ravel(), order, ny, nx, dxc)
+    A = A.reshape(hc.shape)
+    mouth = near_l & (d_sea <= dxc * 1.5) & (A >= P["cren_mouth_a"])
+    if mouth.any():
+        lab, nl = ndimage.label(mouth, structure=np.ones((3, 3)))
+        pts = ndimage.maximum_position(A, lab, np.arange(1, nl + 1))
+        notch = np.zeros(hc.shape, bool)
+        for py, px_ in pts:
+            # follow the drainage up from the mouth for a short reach
+            c = py * nx + px_
+            path = [c]
+            # upstream: the neighbour draining into it with the largest area
+            for _ in range(int(P["cren_notch_l"] / dxc)):
+                y, x = divmod(path[-1], nx)
+                best, ba = -1, 0.0
+                for dy in (-1, 0, 1):
+                    for dx_ in (-1, 0, 1):
+                        yy, xx = y + dy, x + dx_
+                        if 0 <= yy < ny and 0 <= xx < nx and rcv[yy * nx + xx] == path[-1] and A[yy, xx] > ba:
+                            best, ba = yy * nx + xx, A[yy, xx]
+                if best < 0:
+                    break
+                path.append(best)
+            for k, c in enumerate(path):
+                y, x = divmod(c, nx)
+                r = max(1, int(round((P["cren_notch_w"] / dxc) * (1.0 - k / max(len(path), 1)))))
+                notch[max(0, y - r):y + r + 1, max(0, x - r):x + r + 1] = True
+        notch &= near_l & (out < 10.0)
+        out = np.where(notch, np.minimum(out, -0.8), out)
+    # one sea: land in the band dipping below 0 joins it only where it opens
+    # onto it; enclosed dips are land again
+    wet = out < 0.0
+    lab, nl = ndimage.label(wet, structure=np.ones((3, 3)))
+    sea_ids = np.unique(lab[ocean_c & wet])
+    oc = np.isin(lab, sea_ids[sea_ids > 0]) & wet
+    out = np.where(~oc & (out < 0.3), np.maximum(out, 0.3), out)
+    out = np.where(oc & ~ocean_c, np.minimum(out, -0.6), out)
+    return out, oc
+
+
 def ensure_ridge(hc, ocean_c, zones, P, dxc):
     """Keep the dividing ridge a barrier of moderate height: along its span
     (between the open ends' drops) every 100 m cross-section of the crest
@@ -3087,6 +3190,7 @@ def generate(args, P, theme):
         pmk = plat_info["land"] & ~ocean_c
         hc = np.where(pmk, hc0, hc)
         w_bp = np.where(pmk, 0.0, w_bp)
+    hc, ocean_c = crenulate_coast(hc, ocean_c, w_bp, zones, dxc, P, seed)
     log(f"alluvial plains: {(w_bp > 0.9).sum() * dxc ** 2 / 1e6:.1f} km^2"
         + (f" ({n_boost} strand plain(s) built out to join the lowland round the ridge)" if n_boost else ""))
     if args.debug:
@@ -3246,6 +3350,8 @@ def generate(args, P, theme):
                     wide = ndimage.binary_dilation(zk[::4, ::4] > 0.3, iterations=int(1500.0 / (PX_FINE * 4)))
                     sc = np.where(wide, dz, 0.0)
                 room = room_h = float(sc.max()) - 150.0
+                if _rng(seed, 0x4087).random() >= P["isl_hong_p"]:
+                    room = room_h = -1.0                # (on some maps only)
                 if room > need:
                     j = int(np.argmax(sc))
                     ky, kx = divmod(j, sc.shape[1])
