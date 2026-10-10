@@ -9,6 +9,11 @@ they hold water connected to the sea.
 
 **Status:** work in progress. See `CLAUDE.md` for the design and current state.
 
+**Ready-made maps:** [`example/maps`](example/maps/), e.g.
+[Chaoshan Coast](example/maps/chaoshan_coast/) (seed 17, Tropical, Very Large
+1:1), with import steps. `tools/package_map.py` regenerates and packages a map
+from its seed and verifies a package byte for byte.
+
 ## Setup (Windows, project-local venv)
 
 ```

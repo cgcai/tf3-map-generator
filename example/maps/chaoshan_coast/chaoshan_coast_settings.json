@@ -1,0 +1,51 @@
+{
+  "file": "C:\\Users\\cgcai\\projects\\TF3MapGenerator\\out\\package\\chaoshan_coast\\map_heightmap.png",
+  "size_px": 4097,
+  "map_side_km": 16.384,
+  "seed": 17,
+  "import_settings": {
+    "Minimum Height": -20.0,
+    "Maximum Height": 1500.0,
+    "Water Level": 0
+  },
+  "land_fraction": 0.797,
+  "height_m": {
+    "min": -16.0,
+    "max": 1493.8,
+    "land_median": 65.8
+  },
+  "land_slope_share": {
+    "<3%": 0.279,
+    "<8%": 0.337,
+    ">40%": 0.464
+  },
+  "river_water_km2": 1.97,
+  "deep_harbours_xy_m": [
+    [
+      -5648,
+      816
+    ]
+  ],
+  "rivers": [
+    {
+      "mouth_area_km2": 58.3,
+      "wet_reach_km": 10.0
+    },
+    {
+      "mouth_area_km2": 33.9,
+      "wet_reach_km": 10.0
+    },
+    {
+      "mouth_area_km2": 27.3,
+      "wet_reach_km": 7.6
+    }
+  ],
+  "params": {},
+  "biome_share": {
+    "0": 0.203,
+    "1": 0.092,
+    "2": 0.209,
+    "3": 0.393,
+    "4": 0.103
+  }
+}
