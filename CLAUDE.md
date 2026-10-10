@@ -129,9 +129,13 @@ below hold for every theme.
 - **Only formations of the region**: no Guilin tower karst on land and no
   Danxia (they do not occur with these islands); sea karst islets (Phang
   Nga, El Nido) are regional and stay.
-- **The volcano is optional, off by default** (`isl_volcano=1`): it took a
-  lot of space for a cosmetic feature. When on: compact, < ~950 m (the
-  game's volcano layer only counts below 1000 m).
+- **The volcano is off** (`isl_volcano=1` still builds it): it took a lot
+  of space and reads as bolted on. User (2026-10-10): rework it later,
+  possibly as its own theme (a Bali-like volcanic island). When on:
+  compact, < ~950 m (the game's volcano layer only counts below 1000 m).
+- **Seed 11 is the user's favourite** (v57, 2026-10-10): a main island
+  with two sides and a smaller north island with buildable space. Keep
+  its character when changing the theme; check it in every crop set.
 - Town/industry rules carry over. The placement tool gives every island
   (and each side of the ridge) a role linked to other regions by chains.
   **20 towns is a ceiling, not a target** (user, 2026-10-10): towns only
