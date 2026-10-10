@@ -103,9 +103,17 @@ below hold for every theme.
   Borneo, Koh Samui/Phangan, Langkawi, Lantau, Nusa Penida, El Nido...).
   **Avoid rivers.** Sea on all edges, one connected water body.
 - **Force the player to interact with all islands.** The **main island is
-  divided by a central ridge** (a continuous crest, high passes) so routes
-  must go round it (a gentle way round at least one end), over a pass or
-  through a tunnel.
+  divided by a central ridge** (a continuous crest) so routes must go
+  round it, over a pass or through a tunnel.
+- **Passes and the way round are optional** (user, 2026-10-10): one seeded
+  draw, `isl_ridge_open` (own random stream; `--set` forces a level), sets
+  how open the ridge is: 0 sealed (no road at all: the player grades,
+  tunnels or uses boats), 1 one steep pass (13-18 %), 2 one moderate
+  pass or a way round, 3 an easy pass plus a gentle way round. The level
+  drawn is reported in settings.json and on the sheet. (Before: a gentle
+  way round at least one end on every map.)
+- **Tombolos are broad isthmuses** (user, 2026-10-10), natural necks of
+  land several hundred metres wide, not thin sand bars.
 - **Smaller islands are one terrain feature each** (no dividing ridge), and
   **each must support a town or an industry** (buildable) while looking
   natural; game concessions are fine (flat aprons/terraces) as long as it
