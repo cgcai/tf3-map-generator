@@ -5,13 +5,15 @@ import, under example/maps/<slug>/ with a map.json (seed, command lines,
 generator commit, import settings, file hashes) and a README.
 
 Usage
-  python tools/package_map.py --name "Chaoshan Coast" --seed 17 --towns 20
+  python tools/package_map.py --name "Chaoshan Coast" --seed 17 --towns 20 [--theme ria_coast]
   python tools/package_map.py --verify example/maps/chaoshan_coast
 
 The map is generated from scratch with the committed code (tf3_terrain.py,
 then tools/place_towns_industries.py) into out/package/<slug>/, so the
-package only contains what the tools produce: no hand edits. --verify
-regenerates a package from its map.json and compares the file hashes.
+package only contains what the tools produce: no hand edits. --theme and
+--climate (default: the theme's first) go to the generator and into
+map.json. --verify regenerates a package from its map.json (theme and
+climate included) and compares the file hashes.
 Runs are deterministic on one machine and backend; the GPU and CPU
 backends differ by < 0.1 m at a few pixels, so verify with the backend
 recorded in map.json.
@@ -30,18 +32,26 @@ from pathlib import Path
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tf3map.climates import get_climate  # noqa: E402
+from tf3map.themes import DEFAULT_THEME, get_theme  # noqa: E402
+
 PY = sys.executable
 Image.MAX_IMAGE_PIXELS = None
-# generated file suffix -> packaged as <slug>_<suffix>, and what it is
-FILES = {
-    "heightmap.png": "16-bit heightmap: Map Editor > Terrain > import heightmap",
-    "biomes.png": "biome image (5 tropical biomes, interval centres): Biomes tab",
-    "islands.png": "islands layer mask: Biomes tab",
-    "mountains.png": "mountains layer mask: Biomes tab",
-    "volcano.png": "volcano layer mask (empty): Biomes tab",
-    "towns_industries.lua": "towns and starting industries: Towns & Industries import",
-    "settings.json": "import settings and terrain statistics from the generator",
-}
+
+
+def files_for(climate, prefix):
+    """Generated file suffix -> packaged as <slug>_<suffix>, and what it is
+    (the biome image and layer masks are the climate's)."""
+    out = {"heightmap.png": "16-bit heightmap: Map Editor > Terrain > import heightmap"}
+    if climate.maps is not None:
+        out["biomes.png"] = f"biome image ({len(climate.biomes)} {climate.name} biomes, interval centres): Biomes tab"
+        for layer in climate.layers:
+            empty = Image.open(f"{prefix}_{layer}.png").getextrema()[1] == 0
+            out[f"{layer}.png"] = f"{layer} layer mask{' (empty)' if empty else ''}: Biomes tab"
+    out["towns_industries.lua"] = "towns and starting industries: Towns & Industries import"
+    out["settings.json"] = "import settings and terrain statistics from the generator"
+    return out
 
 
 def sha256(p):
@@ -76,11 +86,12 @@ def run(cmd, log):
     return Path(log).read_text(encoding="utf-8", errors="replace")
 
 
-def generate(seed, size, towns, industries, place_seed, extra, cpu, work):
+def generate(theme, climate, seed, size, towns, industries, place_seed, extra, cpu, work):
     """Run the generator and the placement tool; returns (prefix, logs, commands)."""
     work.mkdir(parents=True, exist_ok=True)
     prefix = work / "map"
-    gen = [PY, "tf3_terrain.py", "--seed", str(seed), "--size", str(size), "--out", str(prefix)]
+    gen = [PY, "tf3_terrain.py", "--theme", theme, "--climate", climate, "--seed", str(seed),
+           "--size", str(size), "--out", str(prefix)]
     if extra:
         gen += ["--set", *extra]
     if cpu:
@@ -116,12 +127,14 @@ def package(a):
     slug = a.slug or re.sub(r"[^a-z0-9]+", "_", a.name.lower()).strip("_")
     dest = ROOT / "example" / "maps" / slug
     work = ROOT / "out" / "package" / slug
-    print(f"generating '{a.name}' (seed {a.seed}, {a.size} px) in {work}")
-    prefix, glog, plog, gen, place = generate(a.seed, a.size, a.towns, a.industries, a.place_seed,
-                                              a.set, a.cpu, work)
+    theme = get_theme(a.theme)
+    climate = get_climate(a.climate or theme.climates[0])
+    print(f"generating '{a.name}' ({theme.name}, {climate.name}, seed {a.seed}, {a.size} px) in {work}")
+    prefix, glog, plog, gen, place = generate(theme.name, climate.name, a.seed, a.size, a.towns, a.industries,
+                                              a.place_seed, a.set, a.cpu, work)
     dest.mkdir(parents=True, exist_ok=True)
     files = {}
-    for suf, what in FILES.items():
+    for suf, what in files_for(climate, prefix).items():
         src = Path(f"{prefix}_{suf}")
         dst = dest / f"{slug}_{suf}"
         shutil.copyfile(src, dst)
@@ -142,7 +155,9 @@ def package(a):
         name=a.name, slug=slug,
         description=a.description,
         seed=a.seed,
-        game=dict(title="Transport Fever 3", climate="Tropical", economy="All industries",
+        theme=theme.name,
+        climate=climate.name,
+        game=dict(title="Transport Fever 3", climate=climate.title, economy="All industries",
                   map_size=f"{'Very Large' if n == 4097 else 'Large' if n == 3585 else n} 1:1",
                   size_px=n, side_km=round((n - 1) * 4 / 1000, 3),
                   import_settings=st["import_settings"], town_name_list="Chinese (suggested)"),
@@ -171,6 +186,8 @@ def write_readme(dest, m):
     t = m["terrain"]
     p = m["placement"]
     slug = m["slug"]
+    theme = get_theme(m["theme"])
+    layers = [x for x in get_climate(m["climate"]).layers if f"{slug}_{x}.png" in m["files"]]
     lines = [
         f"# {m['name']}", "",
         m["description"], "",
@@ -178,6 +195,7 @@ def write_readme(dest, m):
         "| | |", "|---|---|",
         f"| Game | Transport Fever 3, **{m['game']['climate']}**, **{m['game']['map_size']}** "
         f"({m['game']['side_km']} km), economy **{m['game']['economy']}** |",
+        f"| Theme | {theme.title} (`{theme.name}`), climate `{m['climate']}` |",
         f"| Seed | **{m['seed']}** (generator), placement seed {m['generator']['placement_seed']} |",
         f"| Heights | {t['height_m']['min']} to {t['height_m']['max']} m; land median {t['height_m']['land_median']} m |",
         f"| Land slope | < 3 %: {t['land_slope_share']['<3%'] * 100:.0f} %, > 40 %: {t['land_slope_share']['>40%'] * 100:.0f} % |",
@@ -185,16 +203,16 @@ def write_readme(dest, m):
         f"| Industries | {p['industries']} from the towns' starting needs ({m['generator']['industries_mode']}) |",
         "",
         "## Import", "",
-        f"1. Copy `{slug}_heightmap.png` to your userdata `heightmaps` folder, the biome image and the three "
-        "layer masks to `biomes`, and the `.lua` to `towns_industries` "
+        f"1. Copy `{slug}_heightmap.png` to your userdata `heightmaps` folder, the biome image and the "
+        f"{len(layers)} layer masks to `biomes`, and the `.lua` to `towns_industries` "
         "(`...\\Steam\\userdata\\<id>\\3493540\\local\\`).",
-        f"2. Map Editor: new map, **{m['game']['climate']}**, **{m['game']['map_size']}**, economy "
-        f"**{m['game']['economy']}**, town names: Chinese (the game names industries after a random town of the "
-        "list).",
+        f"2. Map Editor: create a **{m['game']['climate']}** editor map (the climate cannot be changed later), "
+        f"**{m['game']['map_size']}**, economy **{m['game']['economy']}**, town names: Chinese (the game names "
+        "industries after a random town of the list).",
         f"3. Terrain: import `{slug}_heightmap` with Minimum Height **{s['Minimum Height']}**, Maximum Height "
         f"**{s['Maximum Height']}**, Water Level **{s['Water Level']}**.",
-        f"4. Biomes tab: `{slug}_biomes` as the biome image; `{slug}_islands`, `{slug}_mountains`, "
-        f"`{slug}_volcano` as the layers.",
+        f"4. Biomes tab: `{slug}_biomes` as the biome image; "
+        + ", ".join(f"`{slug}_{x}`" for x in layers) + " as the layers.",
         f"5. Towns & Industries: import `{slug}_towns_industries`. Then Main Street Connections, Generate, "
         "and save the map.",
         "",
@@ -236,10 +254,13 @@ def verify(path):
     m = json.loads((dest / "map.json").read_text(encoding="utf-8"))
     g = m["generator"]
     work = ROOT / "out" / "package" / (m["slug"] + "_verify")
-    print(f"regenerating {m['name']} (seed {m['seed']}) in {work}; packaged at commit {g['commit'][:10]}, "
-          f"now at {git('rev-parse', 'HEAD')[:10]}")
-    prefix, _, _, _, _ = generate(m["seed"], m["game"]["size_px"], g["towns_cap"], g["industries_mode"],
-                                  g["placement_seed"], [f"{k}={v}" for k, v in g["params_overridden"].items()],
+    theme = get_theme(m.get("theme", "ria_coast"))          # packages from before the themes: ria_coast
+    climate = m.get("climate") or theme.climates[0]
+    print(f"regenerating {m['name']} ({theme.name}, {climate}, seed {m['seed']}) in {work}; packaged at commit "
+          f"{g['commit'][:10]}, now at {git('rev-parse', 'HEAD')[:10]}")
+    prefix, _, _, _, _ = generate(theme.name, climate, m["seed"], m["game"]["size_px"], g["towns_cap"],
+                                  g["industries_mode"], g["placement_seed"],
+                                  [f"{k}={v}" for k, v in g["params_overridden"].items()],
                                   g["backend"] == "CPU", work)
     bad = 0
     for name, info in m["files"].items():
@@ -260,6 +281,8 @@ def main():
     ap.add_argument("--slug")
     ap.add_argument("--description", default="")
     ap.add_argument("--seed", type=int)
+    ap.add_argument("--theme", default=DEFAULT_THEME, help=f"generator theme (default {DEFAULT_THEME})")
+    ap.add_argument("--climate", help="game climate (default: the theme's first)")
     ap.add_argument("--size", type=int, default=4097)
     ap.add_argument("--towns", type=int, default=20)
     ap.add_argument("--industries", default="demand")
@@ -272,6 +295,13 @@ def main():
         sys.exit(1 if verify(a.verify) else 0)
     if not (a.name and a.seed is not None):
         ap.error("--name and --seed are required (or --verify DIR)")
+    try:
+        theme = get_theme(a.theme)
+        get_climate(a.climate or theme.climates[0])
+    except ValueError as e:
+        ap.error(str(e))
+    if a.climate and a.climate not in theme.climates:
+        ap.error(f"theme {theme.name} supports the climate(s) {', '.join(theme.climates)}, not '{a.climate}'")
     package(a)
 
 

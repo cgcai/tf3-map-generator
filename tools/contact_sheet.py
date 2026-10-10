@@ -5,7 +5,7 @@ one contact-sheet image plus a stats table, for quick parameter tuning.
 
 Usage
   python tools/contact_sheet.py --tag NAME --seeds 3 7 11 19
-         [--size 4097] [--jobs 4] [--image preview|crop|dbg1_evolved|...]
+         [--theme NAME] [--size 4097] [--jobs 4] [--image preview|crop|dbg1_evolved|...]
          [--cols 2|3] [--reuse] [--] [args for tf3_terrain.py ...]
 
   Everything after "--" (and any option this tool does not know) is passed
@@ -22,7 +22,11 @@ Outputs (repo-relative, git-ignored)
 (*_preview_crop.png) or any other suffix, e.g. "dbg1_evolved" or
 "dbg3_eroded_crop" (those need --debug passed through).
 
---reuse skips seeds whose sSEED_settings.json already exists (same --size).
+--theme picks the generator's landscape theme (tf3_terrain.py --list-themes;
+default ria_coast); it is shown in the sheet header and recorded in NAME.json.
+
+--reuse skips seeds whose sSEED_settings.json already exists (same --size
+and --theme).
 
 Numba: kernels are compiled with cache=True. If the on-disk cache for a
 module looks cold or stale, the first seed runs alone to fill the cache, then
@@ -45,6 +49,9 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tf3map.themes import DEFAULT_THEME, get_theme  # noqa: E402
+
 GENERATOR = ROOT / "tf3_terrain.py"
 SHEETS = ROOT / "out" / "sheets"
 
@@ -54,7 +61,7 @@ FONT_PX = 22             # caption font size at TILE_W
 TARGET_FLAT = 0.30       # playability targets from CLAUDE.md:
 TARGET_STEEP = 0.10      # >= 30% of land < 3% slope, < 10% steeper than 40%
 IMAGE_SUFFIX = {"preview": "preview", "crop": "preview_crop"}
-RESERVED = ("--seed", "--size", "--out")
+RESERVED = ("--seed", "--size", "--out", "--theme")
 
 BG = (27, 27, 27)
 HEADER_BG = (14, 14, 14)
@@ -79,6 +86,7 @@ def parse_args(argv):
         allow_abbrev=False)
     ap.add_argument("--tag", required=True, help="batch name; outputs go to out/sheets/TAG*")
     ap.add_argument("--seeds", type=int, nargs="+", required=True)
+    ap.add_argument("--theme", default=DEFAULT_THEME, help=f"generator theme (default {DEFAULT_THEME})")
     ap.add_argument("--size", type=int, default=4097, help="heightmap side in px (4k+1)")
     ap.add_argument("--jobs", type=int, default=4, help="concurrent generator runs (4097: ~3-4 GB each)")
     ap.add_argument("--image", default="preview",
@@ -92,6 +100,10 @@ def parse_args(argv):
         ap.error("--tag may only contain letters, digits, '.', '_' and '-'")
     if args.jobs < 1:
         ap.error("--jobs must be >= 1")
+    try:
+        get_theme(args.theme)
+    except ValueError as e:
+        ap.error(str(e))
     for a in args.extra:
         if a.split("=", 1)[0] in RESERVED:
             ap.error(f"{a.split('=', 1)[0]} is set by contact_sheet.py; do not pass it through")
@@ -176,7 +188,7 @@ class Batch:
 
     def cmd(self, seed):
         out = f"out/sheets/{self.args.tag}/s{seed}"
-        return [sys.executable, str(GENERATOR), "--seed", str(seed),
+        return [sys.executable, str(GENERATOR), "--theme", self.args.theme, "--seed", str(seed),
                 "--size", str(self.args.size), "--out", out, *self.args.extra]
 
     def reusable(self, seed):
@@ -184,11 +196,15 @@ class Batch:
         if not p.exists():
             return False
         try:
-            size = json.loads(p.read_text(encoding="utf-8")).get("size_px")
+            s = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return False
+        size, theme = s.get("size_px"), s.get("theme", "ria_coast")    # (runs before themes: ria_coast)
         if size != self.args.size:
             self.say(f"seed {seed}: existing run has size {size}, not {self.args.size}; re-running")
+            return False
+        if theme != self.args.theme:
+            self.say(f"seed {seed}: existing run has theme {theme}, not {self.args.theme}; re-running")
             return False
         return True
 
@@ -445,7 +461,7 @@ def build_sheet(batch, settings, out_png, note=""):
     n_fail = sum(1 for s in args.seeds if s not in settings)
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
     rev = git_rev()
-    line1 = (f"size {args.size}  |  image {args.image}  |  {n} ok"
+    line1 = (f"theme {args.theme}  |  size {args.size}  |  image {args.image}  |  {n} ok"
              + (f", {n_fail} failed" if n_fail else "") + f"  |  {stamp}"
              + (f"  |  {rev}" if rev else "") + (f"  |  {note}" if note else ""))
     tag_w = draw.textlength(args.tag + "   ", font=bold)
@@ -548,6 +564,7 @@ def main():
         "tag": args.tag,
         "created": datetime.now().isoformat(timespec="seconds"),
         "git": git_rev(),
+        "theme": args.theme,
         "size": args.size,
         "image": args.image,
         "jobs": args.jobs,

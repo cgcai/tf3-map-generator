@@ -19,9 +19,12 @@ COLORS = np.array([[40, 80, 140], [222, 205, 140], [130, 180, 90], [40, 120, 50]
 
 
 @xp.stage
-def biome_maps(h, ocean, mtn, plat, px, P):
+def biome_maps(h, ocean, mtn, plat, px, P, volcano=None, islands=None):
     """Biome index (0-4) and layer masks at game resolution from the final
-    heights, the sea mask and the (upsampled) mountain and red-bed zones."""
+    heights, the sea mask and the (upsampled) mountain and red-bed zones.
+    Optional bool masks: `volcano` is the volcano layer (else empty),
+    `islands` replaces the islands layer (else all land outside the largest
+    landmass)."""
     X = xp.np
     h, ocean, mtn, plat = (xp.dev(a) for a in (h, ocean, mtn, plat))
     water = h < 0
@@ -29,11 +32,15 @@ def biome_maps(h, ocean, mtn, plat, px, P):
     slope = X.hypot(gx, gy)
     d_sea = xp.edt(~ocean) * px
     land = ~water
-    # land outside the largest landmass is island
-    lab, n = xp.label(land)
-    islands = X.zeros_like(land)
-    if n > 1:
-        islands = land & (lab != int(X.argmax(xp.label_sizes(lab, n))) + 1)
+    # land outside the largest landmass is island, unless the theme gives
+    # the layer: the import rescales heights under the mask to 0-80 m by
+    # their maximum, so one tall island in it thins the trees on all low
+    # islets
+    if islands is None:
+        lab, n = xp.label(land)
+        islands = X.zeros_like(land)
+        if n > 1:
+            islands = land & (lab != int(X.argmax(xp.label_sizes(lab, n))) + 1)
 
     b = X.full(h.shape, 3, np.uint8)                                        # hills: rainforest
     low = (h < P["biome_low_h"]) | ((slope < 0.06) & (h < 2.5 * P["biome_low_h"]))
@@ -44,8 +51,8 @@ def biome_maps(h, ocean, mtn, plat, px, P):
     # rock: mountain crags and the red-bed cliffs
     rock = land & (((mtn > 0.4) & (slope > 0.6)) | (h > P["biome_rock_h"])
                    | ((plat > 0.3) & (slope > 1.0)))
-    return xp.host(b), {"islands": xp.host(islands), "mountains": xp.host(rock),
-                        "volcano": np.zeros(b.shape, bool)}
+    return xp.host(b), {"islands": np.asarray(xp.host(islands), bool), "mountains": xp.host(rock),
+                        "volcano": np.zeros(b.shape, bool) if volcano is None else np.asarray(volcano, bool)}
 
 
 def write_biomes(prefix, b, layers):

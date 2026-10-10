@@ -18,8 +18,12 @@ generator (`.gen.lua` + node tree) is explicitly **not** required.
   (heightmap, biome masks, towns/industries, `map.json` with seed, commands,
   commit, versions and hashes, README with import steps).
 - Commit at meaningful milestones with clear messages.
-- Prefer wall-clock speed: run seeds in parallel (`tools/contact_sheet.py`) and
-  hand independent work (research, self-contained modules) to subagents.
+- Prefer wall-clock speed over tokens: run seeds in parallel
+  (`tools/contact_sheet.py`). The main session is the **orchestrator**: it
+  splits work into pieces with clear file ownership, delegates them to
+  parallel background subagents, stays responsive to the user, reviews and
+  integrates (docs, commits). Agents sharing the working tree must not run
+  git checkout/reset/stash or edit files outside their list.
 
 ## Design direction (from the user)
 
@@ -156,6 +160,31 @@ generator (`.gen.lua` + node tree) is explicitly **not** required.
   (`clf_rck_01/02`, slope remap 0.2-0.3, probably squared slope, i.e. rock
   from ~24 deg, full above ~29 deg / slope 0.55; unverified). Biome 1 does
   not paint sand (it only picks the `gr_tr_02` grass and palms/beach trees).
+- **Tropical climate node trees** (read 2026-10-09; `tropical_clima.tree.lua`
+  materials, `tropical_gen.tree.lua` native generator,
+  `tropical_import_gen.tree.lua` mask import):
+  - The **import generator runs only from the Biomes tab** when a biome image
+    is supplied; it derives no biomes or layers from the terrain. A
+    heightmap import alone keeps the editor map's original biomes. So every
+    climate needs its own mask writer to match our terrain.
+  - Biome k = image value in [k-0.5, k+0.5); edges softened (biome 0 fades in
+    over 70 m, 1-4 bleed 100-250 m outward, 2-4 get +-120 m noise).
+  - **Volcano layer** = mask x (0 <= h < 1000 m): mossy/quarry rocks ramp in
+    from 100-160 m height, gully rock above 30-50 m; below ~100 m a volcano
+    is grass. Keep volcano summits under ~1000 m. **Mountains layer** = mask
+    x same band x (1 - volcano); it only removes forest-floor grass.
+  - **Islands layer** only raises tree density on islands; the import
+    rescales its heights to 0-80 m by the global maximum under the mask, so
+    one tall island thins the trees on all low ones: mask small islets only.
+  - Trees: hill trees/palms on slopes ~21-41 deg between ~42 and 220 m
+    altitude (none above ~220 m, little on flat land), beach vegetation
+    50-180 m from water, cliff shrubs on 36-47 deg slopes within 75 m of
+    water. Ground textures per biome are grasses only; no lava texture.
+  - Native generator: low terrain (hills <= ~290 m, volcano cones ~345 m
+    with a crater, islands <= ~80 m and 0.4-1.1 km^2), sea floor -4 m at
+    200 m, -8 m at 400 m, then a step to -29/-50 m; **no rivers** in
+    tropical (temperate and dry have river nodes). The climate is built for
+    low islands.
 - **Map sizes** (`new_game_or_map_settings_page.tl`, tiles of 64 px + 1):
   1:1, 1:2 and 1:3 always available, 1:4 and 1:5 experimental. Large 1:1
   3585, **Large 1:2 2561 x 5121**, Very Large 1:2 2817 x 5633, Medium 1:2

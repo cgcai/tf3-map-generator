@@ -1,5 +1,10 @@
 """The generation pipeline: layout -> evolution -> graded rivers -> valley
-floors -> upsampling and fine erosion -> water -> export."""
+floors -> upsampling and fine erosion -> water -> export.
+
+The stages every theme can share are functions here (upsample, resample,
+raise_relief, valley_floors, fine_incision, land_floor, finish_water,
+slope_cap, export); `generate_ria_coast` is the South China ria coast
+theme (tf3map/themes/ria_coast.py) built from them."""
 import json
 import math
 import os
@@ -9,15 +14,14 @@ from PIL import Image
 from scipy import ndimage
 
 from . import xp
+from .climates import get_climate
 from .common import PX_FINE, UPSAMPLE, log
 from .evolve import evolve
 from .kernels import priority_flood, flow_routing, valley_fill, diffuse, hydraulic, slope_limit, hand
 from .landforms import danxia, karst_islands, tower_karst
 from .layout import make_layout
 from .noise import white_noise, shape_noise, smoothstep, brush, spectral_noise
-from .params import PARAMS
 from .render import colorize, dbg_crop, write_png16
-from .biomes import biome_maps, write_biomes
 from .coast import transgress, build_delta, finish_river, open_diagonals, sea_from_contour, seabed
 from .rivers import select_rivers, river_corridors, carve_rivers, fill_isolated_water
 
@@ -103,8 +107,188 @@ def land_stats(h):
     return shares, round(float(X.median(h[land])), 1)
 
 
-def generate(args, P):
-    """Run the whole pipeline; `args` carries seed, size, water, drops, out, debug (and cpu)."""
+def raise_relief(hc, order, rcv, A, mtn, keep, P):
+    """Height above the drainage network (A >= relief_a_ch) times
+    relief_k_hill in the hills and relief_k_mtn in the range (zone weight
+    `mtn`): in game a hill reads by its height next to houses and trees, and
+    the shipped maps have ~1.5x the hill relief the evolution gives. Valley
+    floors and plains have no such height and stay; so do the cells in
+    `keep` (bool: sea, pinned river corridors, deltas). order, rcv, A (2-D,
+    m^2): the routing the last evolution returned."""
+    if P["relief_k_hill"] == 1.0 and P["relief_k_mtn"] == 1.0:
+        return hc
+    hd = hand(hc.ravel(), order, rcv, A.ravel(), P["relief_a_ch"]).reshape(hc.shape)
+    kk = 1.0 + (P["relief_k_hill"] - 1.0) * (1.0 - mtn) + (P["relief_k_mtn"] - 1.0) * mtn
+    kk = np.where(keep, 1.0, kk)
+    hc = hc + (kk - 1.0) * np.maximum(hd, 0.0)
+    log(f"relief raised above the drainage: max {hc.max():.0f} m")
+    return hc
+
+
+def valley_floors(hc, ocean_c, held, mtn, P, dxc, dbg=None):
+    """Alluvial valley floors on the coarse grid: channels are backfilled by
+    drainage area (fill_*), at most fill_relief of the local valley depth,
+    and only where the channel is gentle and not in the range (zone weight
+    `mtn`): steep and mountain valleys stay V-shaped (flat fills there made
+    stepped puddles and dead-straight floors along D8 paths). The floors
+    are then relaxed to a smooth surface and their seams with the hillsides
+    rounded. `held` (bool): pinned cells (river corridors, deltas), no fill,
+    counted as flat. Returns the heights and the flat-floor weight (0-1);
+    dbg: output prefix for a preview."""
+    ny, nx = hc.shape
+    hf, order, _ = priority_flood(hc.ravel(), ocean_c.ravel(), ny, nx, 1e-4)
+    rcv, dr, Af = flow_routing(hf, ocean_c.ravel(), order, ny, nx, dxc)
+    relief = ndimage.maximum_filter(hc, size=2 * int(300 / dxc) + 1) - hc
+    s_ch = (np.maximum(hf - hf[rcv], 0.0) / np.maximum(dr, 1.0)).reshape(ny, nx)
+    gfac = smoothstep(P["fill_grad_hi"], P["fill_grad_lo"], ndimage.gaussian_filter(s_ch, 2.0))
+    dcap = np.where(held, 0.0, P["fill_relief"] * relief * gfac * (1.0 - mtn) ** 2).ravel()
+    hv, filled = valley_fill(hf, ocean_c.ravel(), order, rcv, Af, dcap, P["fill_a_min"], P["fill_d"],
+                             P["fill_exp"], P["fill_max"], P["fill_blend"])
+    # soften the floors' outline (it follows the D8 staircase of the paths)
+    inc = hv.reshape(ny, nx) - hf.reshape(ny, nx)
+    hc = hf.reshape(ny, nx) + np.maximum(inc, ndimage.gaussian_filter(inc, 1.2))
+    filled = filled.reshape(ny, nx)
+    # relax the filled floors to a smooth surface between the hillsides and
+    # the rivers: removes the steps where fills of neighbouring valleys meet
+    # (a harmonic surface has no pits, so drainage is unaffected)
+    coef = np.where(filled > 0, 0.24, 0.0)
+    diffuse(hc, ocean_c | held | (filled <= 0), coef, P["fill_relax"])
+    flat_c = np.maximum(filled, held.astype(np.float64))
+    log(f"valley floors: {(filled > 0.99).mean() * 100:.0f}% of the map filled")
+    if dbg:
+        Image.fromarray(colorize(hc, dxc)).save(f"{dbg}_dbg1b_valleys.png")
+    # round off the 16 m cell outline where flat floors meet hillsides, so
+    # it does not show as a staircase after upsampling
+    flat_m = flat_c > 0.5
+    seam = (ndimage.binary_dilation(flat_m, iterations=2) & ~ndimage.binary_erosion(flat_m, iterations=2)
+            & ~ocean_c)
+    hc = np.where(seam, ndimage.gaussian_filter(hc, 1.2), hc)
+    return hc, flat_c
+
+
+def fine_incision(h, ocean, fpw, Kf, slope_s, plat_f, P, args):
+    """Fine fluvial incision at 4 m: a short stream-power + diffusion run
+    cuts gullies and small valleys that follow the real drainage. Flat
+    floors (weight fpw: valley floors, deltas, river corridors) get no
+    erodibility, so gullies end in small fans at their edge instead of
+    cutting into them. Gullies cut at most a slope-dependent depth (gully_*,
+    slope_s: smoothed slope) below the given surface, so the macro landform
+    (peaks, main valleys) stays as evolved; red beds (plat_f) keep cliffs
+    up to plateau_cliff_deg. Then --drops particle erosion, off the floors.
+    Kf (erodibility at 4 m) is scaled in place."""
+    Kf *= 1.0 - smoothstep(0.2, 0.8, fpw)
+    if args.debug:
+        cy, cx = h.shape[0] // 2 - 512, h.shape[1] // 2 - 512
+        cs = np.s_[cy:cy + 1024, cx:cx + 1024]
+        np.savez_compressed(f"{args.out}_dbg_prefine.npz", h=h[cs].astype(np.float32), ocean=ocean[cs],
+                            fpw=fpw[cs].astype(np.float32), Kf=Kf[cs].astype(np.float32),
+                            slope_s=slope_s[cs].astype(np.float32))
+    floor = h - np.clip(P["gully_d0"] + P["gully_d_slope"] * slope_s, 0.0, P["gully_d_max"])
+    floor[ocean] = -1e9
+    h, _, _, _ = evolve(h, ocean, np.zeros_like(h), Kf, P["kd_fine"], P["G_fine"],
+                        np.tan(np.radians(P["s_c_fine_deg"] + (P["plateau_cliff_deg"] - P["s_c_fine_deg"]) * plat_f)),
+                        PX_FINE, P["steps_fine"], P["dt_fine"],
+                        0.0, floor=floor, label="fine incision")
+    del floor
+    if args.drops > 0:
+        H = 100.0
+        hn = h / H
+        by, bx, bw = brush(3.0)
+        nd = int(args.drops * h.shape[0] * h.shape[1])
+        hydraulic(hn, ocean, nd, args.seed, 80, 0.05, 6.0, 0.0003, 0.3, 0.25, 0.012, 4.0, by, bx, bw)
+        keep_w = smoothstep(0.3, 0.9, fpw)
+        h = h * keep_w + hn * H * (1.0 - keep_w)
+        del hn, keep_w
+        log(f"hydraulic erosion: {nd:,} droplets")
+    if args.debug:
+        dbg_crop(h, ocean, f"{args.out}_dbg3_eroded")
+    return h
+
+
+def slope_cap(h, ocean, steep, P):
+    """No face steeper than max_slope_deg (the game's terrain textures are
+    projected from above and stretch on steep faces): cliff tops and tower
+    shoulders are trimmed, never raised. Inside `steep` (bool, already
+    dilated, or None) the cap is karst_max_slope_deg instead: the look of
+    tower karst is worth some stretch. Then water cut off from the sea is
+    filled. h may be modified in place; returns float64 host heights."""
+    s_cap = np.full(h.shape, math.tan(math.radians(P["max_slope_deg"])), np.float32)
+    if steep is not None:
+        s_cap[steep] = math.tan(math.radians(P["karst_max_slope_deg"]))
+    free = np.zeros(h.shape, np.bool_)
+    h = np.ascontiguousarray(h, dtype=np.float64)
+    for _ in range(4):
+        slope_limit(h, free, s_cap, PX_FINE)
+        # the chamfer bounds each neighbour step; a ridge or cliff corner
+        # rising at the cap in x and y at once still makes a steeper face:
+        # trim those corners (lower only) and clamp again
+        gy, gx = np.gradient(h, PX_FINE)
+        bad = np.hypot(gx, gy) > 1.02 * s_cap
+        del gy, gx
+        if bad.mean() < 2e-4:
+            break
+        bad = ndimage.binary_dilation(bad)
+        h[bad] = np.minimum(h[bad], ndimage.uniform_filter(h, 3)[bad])
+    del s_cap, free
+    return xp.host(fill_isolated_water(h, ocean))
+
+
+def export(args, P, theme, h, ocean, fields, extra):
+    """Write the outputs: <out>_heightmap.png (16-bit, range rounded out to
+    10 m), <out>_settings.json (import settings, land and slope stats, the
+    theme's `extra` stats, the params that differ from the theme's), the
+    climate's biome image and layer masks from the 4 m `fields` (see
+    tf3map/climates.py; tropical: "mtn", "plat", optional "volcano" and
+    "islands" masks) and hillshade previews. Returns the stats (also
+    printed)."""
+    from .themes import theme_params        # not at the top: the themes import this module
+    climate = get_climate(getattr(args, "climate", None) or theme.climates[0])
+    n = args.size
+    lo = math.floor(h.min() / 10.0) * 10.0
+    hi = math.ceil(h.max() / 10.0) * 10.0
+    png = f"{args.out}_heightmap.png"
+    write_png16(png, h, lo, hi)
+    land = h >= 0
+    shares, median = land_stats(h)
+    base = theme_params(theme)
+    stats = {
+        "file": png,
+        "size_px": n,
+        "map_side_km": (n - 1) * PX_FINE / 1000,
+        "seed": args.seed,
+        "theme": theme.name,
+        "climate": climate.name,
+        "import_settings": {"Minimum Height": lo, "Maximum Height": hi, "Water Level": 0},
+        "land_fraction": round(float(land.mean()), 3),
+        "height_m": {"min": round(float(h.min()), 1), "max": round(float(h.max()), 1),
+                     "land_median": median},
+        "land_slope_share": dict(zip(("<3%", "<8%", ">40%"), shares)),
+        **extra,
+        "params": {k: P[k] for k in P if k not in base or P[k] != base[k]},
+    }
+    with open(f"{args.out}_settings.json", "w") as f:
+        json.dump(stats, f, indent=2)
+    if climate.maps is not None:
+        b, layers = climate.maps(h, ocean, fields, PX_FINE, P)
+        climate.write(args.out, b, layers)
+        stats["biome_share"] = {str(i): round(float((b == i).mean()), 3) for i in range(len(climate.biomes))}
+        with open(f"{args.out}_settings.json", "w") as f:
+            json.dump(stats, f, indent=2)
+    else:
+        log(f"no biome masks for the {climate.title} climate yet")
+    step = max(1, n // 2048)
+    small = h[::step, ::step]
+    Image.fromarray(colorize(small, PX_FINE * step)).save(f"{args.out}_preview.png")
+    c0 = n // 2 - 512
+    Image.fromarray(colorize(h[c0:c0 + 1024, c0:c0 + 1024], PX_FINE)).save(f"{args.out}_preview_crop.png")
+    log("written: " + ", ".join([png, f"{args.out}_preview.png", f"{args.out}_settings.json"]))
+    print(json.dumps(stats, indent=2))
+    return stats
+
+
+def generate_ria_coast(args, P, theme):
+    """The South China ria coast (theme ria_coast): run the whole pipeline;
+    `args` carries seed, size, water, drops, out, debug, climate (and cpu)."""
     if os.path.dirname(args.out):
         os.makedirs(os.path.dirname(args.out), exist_ok=True)
     n = args.size
@@ -171,16 +355,9 @@ def generate(args, P):
                                pinned=pinned | delta_c, label="after the rise")
     hc[ocean_c] = np.minimum(bathy, -0.5)
     # 5a. relief above the drainage network is raised (hills x relief_k_hill,
-    # ranges x relief_k_mtn): in game a hill reads by its height next to
-    # houses and trees, and the shipped maps have ~1.5x the hill relief the
-    # evolution gives; valley floors, river corridors, the delta and the
-    # plains stay where they are
-    if P["relief_k_hill"] != 1.0 or P["relief_k_mtn"] != 1.0:
-        hd = hand(hc.ravel(), order, rcv, A.ravel(), P["relief_a_ch"]).reshape(hc.shape)
-        kk = 1.0 + (P["relief_k_hill"] - 1.0) * (1.0 - zones["mtn"]) + (P["relief_k_mtn"] - 1.0) * zones["mtn"]
-        kk = np.where(ocean_c | pinned | delta_c, 1.0, kk)
-        hc = hc + (kk - 1.0) * np.maximum(hd, 0.0)
-        log(f"relief raised above the drainage: max {hc.max():.0f} m")
+    # ranges x relief_k_mtn); valley floors, river corridors, the delta and
+    # the plains stay where they are
+    hc = raise_relief(hc, order, rcv, A, zones["mtn"], ocean_c | pinned | delta_c, P)
     if args.debug:
         Image.fromarray(colorize(hc, dxc)).save(f"{args.out}_dbg1_evolved.png")
 
@@ -188,37 +365,8 @@ def generate(args, P):
     hc = danxia(hc, zones["plat"], ocean_c, dxc, P, args.seed, zones["trend"])
 
     # 6. alluvial valley floors, at most fill_relief of the local valley depth
-    hf, order, _ = priority_flood(hc.ravel(), ocean_c.ravel(), nc, nc, 1e-4)
-    rcv, dr, Af = flow_routing(hf, ocean_c.ravel(), order, nc, nc, dxc)
-    relief = ndimage.maximum_filter(hc, size=2 * int(300 / dxc) + 1) - hc
-    # alluvium only where the valley is gentle and not in the range: steep
-    # and mountain valleys stay V-shaped (flat fills there made stepped
-    # puddles and dead-straight floors along D8 paths)
-    s_ch = (np.maximum(hf - hf[rcv], 0.0) / np.maximum(dr, 1.0)).reshape(nc, nc)
-    gfac = smoothstep(P["fill_grad_hi"], P["fill_grad_lo"], ndimage.gaussian_filter(s_ch, 2.0))
-    dcap = np.where(pinned | delta_c, 0.0, P["fill_relief"] * relief * gfac * (1.0 - zones["mtn"]) ** 2).ravel()
-    hv, filled = valley_fill(hf, ocean_c.ravel(), order, rcv, Af, dcap, P["fill_a_min"], P["fill_d"],
-                             P["fill_exp"], P["fill_max"], P["fill_blend"])
-    # soften the floors' outline (it follows the D8 staircase of the paths)
-    inc = hv.reshape(nc, nc) - hf.reshape(nc, nc)
-    hc = hf.reshape(nc, nc) + np.maximum(inc, ndimage.gaussian_filter(inc, 1.2))
-    filled = filled.reshape(nc, nc)
-    # relax the filled floors to a smooth surface between the hillsides and
-    # the rivers: removes the steps where fills of neighbouring valleys meet
-    # (a harmonic surface has no pits, so drainage is unaffected)
-    coef = np.where(filled > 0, 0.24, 0.0)
-    diffuse(hc, ocean_c | pinned | delta_c | (filled <= 0), coef, P["fill_relax"])
-    flat_c = np.maximum(filled, (pinned | delta_c).astype(np.float64))
-    log(f"valley floors: {(filled > 0.99).mean() * 100:.0f}% of the map filled")
-    if args.debug:
-        Image.fromarray(colorize(hc, dxc)).save(f"{args.out}_dbg1b_valleys.png")
-
-    # round off the 16 m cell outline where flat floors meet hillsides, so
-    # it does not show as a staircase after upsampling
-    flat_m = flat_c > 0.5
-    seam = (ndimage.binary_dilation(flat_m, iterations=2) & ~ndimage.binary_erosion(flat_m, iterations=2)
-            & ~ocean_c)
-    hc = np.where(seam, ndimage.gaussian_filter(hc, 1.2), hc)
+    hc, flat_c = valley_floors(hc, ocean_c, pinned | delta_c, zones["mtn"], P, dxc,
+                               dbg=args.out if args.debug else None)
 
     # keep narrow rias open at 4 m: no corner-only links in the sea, and sea
     # cells at least ria_min_depth deep, so interpolation cannot close them
@@ -248,38 +396,9 @@ def generate(args, P):
     if args.debug:
         dbg_crop(h, ocean, f"{args.out}_dbg2_detail")
 
-    # 8. fine fluvial incision at 4 m: a short stream-power + diffusion run
-    # cuts gullies and small valleys that follow the real drainage. Valley
-    # floors, the delta and river corridors get no erodibility: gullies end
-    # in small fans at their edge instead of cutting into them.
-    Kf *= 1.0 - smoothstep(0.2, 0.8, fpw)
-    if args.debug:
-        c0 = n // 2 - 512
-        cs = np.s_[c0:c0 + 1024, c0:c0 + 1024]
-        np.savez_compressed(f"{args.out}_dbg_prefine.npz", h=h[cs].astype(np.float32), ocean=ocean[cs],
-                            fpw=fpw[cs].astype(np.float32), Kf=Kf[cs].astype(np.float32),
-                            slope_s=slope_s[cs].astype(np.float32))
-    # gullies may cut at most a slope-dependent depth below the coarse
-    # surface, so the macro landform (peaks, main valleys) stays as evolved
-    floor = h - np.clip(P["gully_d0"] + P["gully_d_slope"] * slope_s, 0.0, P["gully_d_max"])
-    floor[ocean] = -1e9
-    h, _, _, _ = evolve(h, ocean, np.zeros_like(h), Kf, P["kd_fine"], P["G_fine"],
-                        np.tan(np.radians(P["s_c_fine_deg"] + (P["plateau_cliff_deg"] - P["s_c_fine_deg"]) * plat_f)),
-                        PX_FINE, P["steps_fine"], P["dt_fine"],
-                        0.0, floor=floor, label="fine incision")
-    del Kf, floor, slope_s
-    if args.drops > 0:
-        H = 100.0
-        hn = h / H
-        by, bx, bw = brush(3.0)
-        nd = int(args.drops * n * n)
-        hydraulic(hn, ocean, nd, args.seed, 80, 0.05, 6.0, 0.0003, 0.3, 0.25, 0.012, 4.0, by, bx, bw)
-        keep_w = smoothstep(0.3, 0.9, fpw)
-        h = h * keep_w + hn * H * (1.0 - keep_w)
-        del hn, keep_w
-        log(f"hydraulic erosion: {nd:,} droplets")
-    if args.debug:
-        dbg_crop(h, ocean, f"{args.out}_dbg3_eroded")
+    # 8. fine fluvial incision at 4 m (gullies), floors and corridors spared
+    h = fine_incision(h, ocean, fpw, Kf, slope_s, plat_f, P, args)
+    del Kf, slope_s
 
     # 8b. tower karst (Guilin / Li River) on the karst plain, clear of the
     # river corridors
@@ -299,7 +418,7 @@ def generate(args, P):
     if args.debug:
         dbg_crop(h, ocean, f"{args.out}_dbg4_karst")
 
-    # 5. water
+    # 9. water
     h, harbours = seabed(h, ocean, rivers, PX_FINE, P)
     log(f"sea floor: {len(harbours)} natural deep-water harbour(s)")
     if isl_f.max() > 0.5:
@@ -309,69 +428,16 @@ def generate(args, P):
     h = land_floor(h, ocean)
     h, n_wet = carve_rivers(h, ocean, rivers, rng, P)
     h = finish_water(h, ocean)
-    # no face steeper than max_slope_deg (the game's terrain textures are
-    # projected from above and stretch on steep faces): cliff tops and
-    # tower shoulders are trimmed, never raised
-    # karst towers keep steeper walls (karst_max_slope_deg): the look of
-    # tower karst is worth some stretch
-    s_cap = np.full(h.shape, math.tan(math.radians(P["max_slope_deg"])), np.float32)
-    tow = ndimage.binary_dilation((karst_f > 0.2) | (isl_f > 0.2), iterations=8)
-    s_cap[tow] = math.tan(math.radians(P["karst_max_slope_deg"]))
-    s_max = s_cap
-    free = np.zeros(h.shape, np.bool_)
-    h = np.ascontiguousarray(h, dtype=np.float64)
-    for _ in range(4):
-        slope_limit(h, free, s_max, PX_FINE)
-        # the chamfer bounds each neighbour step; a ridge or cliff corner
-        # rising at the cap in x and y at once still makes a steeper face:
-        # trim those corners (lower only) and clamp again
-        gy, gx = np.gradient(h, PX_FINE)
-        bad = np.hypot(gx, gy) > 1.02 * s_cap
-        del gy, gx
-        if bad.mean() < 2e-4:
-            break
-        bad = ndimage.binary_dilation(bad)
-        h[bad] = np.minimum(h[bad], ndimage.uniform_filter(h, 3)[bad])
-    del s_max, s_cap, tow, free
-    h = xp.host(fill_isolated_water(h, ocean))
+    # slope cap; karst towers and islands keep steeper walls
+    h = slope_cap(h, ocean, ndimage.binary_dilation((karst_f > 0.2) | (isl_f > 0.2), iterations=8), P)
     n_wet = int(((h < 0) & ~ocean).sum())
     log(f"water: rivers {n_wet * PX_FINE ** 2 / 1e6:.2f} km^2 of open water inland")
 
-    # 6. export
-    lo = math.floor(h.min() / 10.0) * 10.0
-    hi = math.ceil(h.max() / 10.0) * 10.0
-    png = f"{args.out}_heightmap.png"
-    write_png16(png, h, lo, hi)
-    land = h >= 0
-    shares, median = land_stats(h)
-    stats = {
-        "file": png,
-        "size_px": n,
-        "map_side_km": (n - 1) * PX_FINE / 1000,
-        "seed": args.seed,
-        "import_settings": {"Minimum Height": lo, "Maximum Height": hi, "Water Level": 0},
-        "land_fraction": round(float(land.mean()), 3),
-        "height_m": {"min": round(float(h.min()), 1), "max": round(float(h.max()), 1),
-                     "land_median": median},
-        "land_slope_share": dict(zip(("<3%", "<8%", ">40%"), shares)),
+    # 10. export
+    half = (n - 1) * PX_FINE / 2
+    return export(args, P, theme, h, ocean, {"mtn": mtn_f, "plat": np.maximum(plat_f, karst_f)}, {
         "river_water_km2": round(n_wet * PX_FINE ** 2 / 1e6, 2),
-        "deep_harbours_xy_m": [[round(x * PX_FINE - (n - 1) * PX_FINE / 2), round((n - 1) * PX_FINE / 2 - y * PX_FINE)]
-                               for x, y in harbours],
+        "deep_harbours_xy_m": [[round(x * PX_FINE - half), round(half - y * PX_FINE)] for x, y in harbours],
         "rivers": [{"mouth_area_km2": round(float(r["A"][0]) / 1e6, 1),
                     "wet_reach_km": round(r["L_w"] / 1000, 1)} for r in rivers],
-        "params": {k: P[k] for k in P if P[k] != PARAMS[k]},
-    }
-    with open(f"{args.out}_settings.json", "w") as f:
-        json.dump(stats, f, indent=2)
-    b, layers = biome_maps(h, ocean, mtn_f, np.maximum(plat_f, karst_f), PX_FINE, P)
-    write_biomes(args.out, b, layers)
-    stats["biome_share"] = {str(i): round(float((b == i).mean()), 3) for i in range(5)}
-    with open(f"{args.out}_settings.json", "w") as f:
-        json.dump(stats, f, indent=2)
-    step = max(1, n // 2048)
-    small = h[::step, ::step]
-    Image.fromarray(colorize(small, PX_FINE * step)).save(f"{args.out}_preview.png")
-    c0 = n // 2 - 512
-    Image.fromarray(colorize(h[c0:c0 + 1024, c0:c0 + 1024], PX_FINE)).save(f"{args.out}_preview_crop.png")
-    log("written: " + ", ".join([png, f"{args.out}_preview.png", f"{args.out}_settings.json"]))
-    print(json.dumps(stats, indent=2))
+    })
