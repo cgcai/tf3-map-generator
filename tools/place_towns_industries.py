@@ -1603,7 +1603,8 @@ def lowland_points(T, m, n, gap=1000.0):
 
 def ridge_spine(T, R, mk):
     """The crest line of a dividing ridge: the high ground (>= 0.45 x the
-    landmass top, 150 m smoothed, gaps up to ~600 m - passes - bridged),
+    landmass top, else 0.38 or 0.32 when low passes split it; 150 m
+    smoothed, gaps up to ~600 m bridged),
     its largest band; long (>= 5 km and >= 35 % of the landmass along its
     axis) and narrow (length >= 6 x the spread across it). The spine = median offset from
     the band's axis per 400 m along it (smoothed), extended straight past
@@ -1616,23 +1617,26 @@ def ridge_spine(T, R, mk):
     top = float(hs[mk].max()) if mk.any() else 0.0
     if top < 2 * RIDGE_CREST:
         return None
-    hi = mk & (hs >= 0.45 * top)
-    lab, nl = ndimage.label(ndimage.binary_dilation(hi, disk_kernel(300).astype(bool)))
-    if not nl:
-        return None
-    k = int(np.argmax(np.bincount(lab[hi], minlength=nl + 1)[1:])) + 1
-    band = hi & (lab == k)
-    ii, jj = np.nonzero(band)
-    ci, cj = ii.mean(), jj.mean()
-    w, vec = np.linalg.eigh(np.cov(np.vstack([ii - ci, jj - cj])))
-    u, v = vec[:, 1], np.array([-vec[1, 1], vec[0, 1]])
-    pr = ((ii - ci) * u[0] + (jj - cj) * u[1]) * DX
-    pe = ((ii - ci) * v[0] + (jj - cj) * v[1]) * DX
     mi, mj = np.nonzero(mk)
-    PR = ((mi - ci) * u[0] + (mj - cj) * u[1]) * DX
-    PE = ((mi - ci) * v[0] + (mj - cj) * v[1]) * DX
-    length = float(pr.max() - pr.min())
-    if length < max(5000.0, 0.35 * float(PR.max() - PR.min())) or length < 6 * float(pe.std()):
+    for frac in (0.45, 0.38, 0.32):          # lower passes split the band at 0.45: try lower contours
+        hi = mk & (hs >= frac * top)
+        lab, nl = ndimage.label(ndimage.binary_dilation(hi, disk_kernel(300).astype(bool)))
+        if not nl:
+            continue
+        k = int(np.argmax(np.bincount(lab[hi], minlength=nl + 1)[1:])) + 1
+        band = hi & (lab == k)
+        ii, jj = np.nonzero(band)
+        ci, cj = ii.mean(), jj.mean()
+        w, vec = np.linalg.eigh(np.cov(np.vstack([ii - ci, jj - cj])))
+        u, v = vec[:, 1], np.array([-vec[1, 1], vec[0, 1]])
+        pr = ((ii - ci) * u[0] + (jj - cj) * u[1]) * DX
+        pe = ((ii - ci) * v[0] + (jj - cj) * v[1]) * DX
+        PR = ((mi - ci) * u[0] + (mj - cj) * u[1]) * DX
+        PE = ((mi - ci) * v[0] + (mj - cj) * v[1]) * DX
+        length = float(pr.max() - pr.min())
+        if length >= max(5000.0, 0.35 * float(PR.max() - PR.min())) and length >= 6 * float(pe.std()):
+            break
+    else:
         return None
     edges = np.arange(pr.min(), pr.max() + 400.0, 400.0)
     idx = np.digitize(pr, edges)
@@ -2855,6 +2859,14 @@ def rule_shallows(T, spec, lv):
     return np.where(ok, (0.1 + gauss(T.depth_rank, 0.25, 0.2)) * (0.2 + np.exp(-T.d_mouth / 1500)), -np.inf)
 
 
+def rule_island_pad(T, spec, lv):
+    """Islands theme, an islet's last resort: any pad passing the hill-pad
+    footprint (<= 9.5 % over 150 m, dry), at any height (a beach flat)."""
+    pad = T.dry_slope(150)
+    ok = T.land & (pad <= 0.095) & (T.disk("land", 150) >= 0.92)
+    return np.where(ok, 1.2 - pad / 0.1, -np.inf)
+
+
 def rule_plateau(T, spec, lv):
     """Plateau or block top: a gentle pad (<= 9 % over 150 m), well above
     the lowland, reachable."""
@@ -2946,6 +2958,7 @@ class Placer:
         self.unplaced = []
         self.home = {}                                 # tag -> home region id (interaction regions)
         self.ship_land = None                          # extra land for ship-served (island) sites
+        self.rule_override = {}                        # tag -> terrain rule name instead of its own
         self.set_towns(towns)
 
     def set_towns(self, towns):
@@ -3121,9 +3134,10 @@ class Placer:
                 if any(self.placed[t] for t in g):
                     weight = weight * (0.25 + 0.75 * self.link_weight(g, 3))
             f = (1.0, 0.8, 0.65, 0.5)[lv]
-            if (tag, lv) not in self._rules:
-                self._rules[(tag, lv)] = RULES[spec["rule"]](T, spec, lv)
-            terrain = self._rules[(tag, lv)]
+            rname = self.rule_override.get(tag, spec["rule"])
+            if (tag, lv, rname) not in self._rules:
+                self._rules[(tag, lv, rname)] = RULES[rname](T, spec, lv)
+            terrain = self._rules[(tag, lv, rname)]
             score = np.full(terrain.shape, -np.inf)
             m = np.isfinite(terrain) & (weight > 0)
             score[m] = terrain[m] * weight[m]
@@ -3518,12 +3532,15 @@ def islet_sites(T, P, usable, added):
             land += [t for t in ("quarry", "forest", "farm") if t not in land]          # (stable: usable order)
             fish = ["fishing_grounds"] if P.placed["fishing_grounds"] and not on else []
             got = None
-            for t in land + fish:
+            for t, rule in [(t, None) for t in land] + [("quarry", "island_pad")] + [(t, None) for t in fish]:
                 water = INDUSTRIES[t]["water"]
                 if water and islet_served(T, isl, [dict(tag=q, ij=p[:2]) for q, v in P.placed.items() for p in v]):
                     break
                 near = np.where(d <= 2000, np.exp(-(d / 1000) ** 2), 0.0) if water else m.astype(float)
-                if P.place(t, 1, near=near, quiet=True, site="" if water else "island"):
+                P.rule_override = {t: rule} if rule else {}      # (a quarry on any dry pad, as a last resort)
+                done = P.place(t, 1, near=near, quiet=True, site="" if water else "island")
+                P.rule_override = {}
+                if done:
                     got = t
                     break
             if got is None:
