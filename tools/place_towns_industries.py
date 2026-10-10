@@ -147,7 +147,12 @@ Themes and landmasses ("theme" in MAP_settings.json; absent = ria_coast)
             its route passes edge_check, else a ridge / no-road link (like a
             sea link: the player builds the pass road, a tunnel or ships);
             the editor's network (the passing edges) must hold each unit's
-            towns in one piece (mst_split). Every region gets a town if one
+            towns in one piece (mst_split). Ridge openness (0 sealed .. 3
+            open) by our own roads (ridge_open_level: no road at <= 10 %
+            over or round it = 0/1; settings.json's ridge record is only
+            logged): at 0-1 exactly one ridge link crosses it by design (the
+            MST's shortest crossing, the tunnel candidate), supply across
+            goes by ship; at 2-3 ridge links are avoided. Every region gets a town if one
             fits; towns off the main unit need a road to their shore; the
             gap fill adds fishing villages in coves (islands). Specialisation
             (specialise): a home region per land raw resource (forest,
@@ -460,6 +465,7 @@ RIDGE_LINK = (255, 150, 40)    # ridge links (no road between the sides of a div
 # Interaction regions (islands theme, or several landmasses): each landmass,
 # the main island split along a dividing ridge; chains steered across them
 REGION_KM2 = 2.0               # a region worth a visit has this much land
+RIDGE_LEVELS = ("sealed", "hard", "moderate", "open")   # settings.json ridge.open_level 0-3
 RIDGE_KM2 = 15.0               # landmasses from this size are tested for a dividing ridge ...
 RIDGE_DETOUR = 1.6             # ... split when road / straight between nearby lowland points on the two
                                # sides averages >= this (and <= RIDGE_WITHIN within a side)
@@ -867,6 +873,7 @@ class Terrain:
         with open(prefix + "_settings.json") as f:
             settings = json.load(f)
         s = settings["import_settings"]
+        self.settings = settings
         self.theme = settings.get("theme", "ria_coast")
         isl_theme = self.theme == "islands"
         v = np.asarray(Image.open(prefix + "_heightmap.png"))
@@ -1354,6 +1361,12 @@ class Router:
                          ROUTE["bridge"], ROUTE["bridge_cost"], ROUTE["low_bank"], ROUTE["low_pen"], target,
                          1.0 if mode == "road" else 0.0)
 
+    def run_ok(self, init, ok, grade):
+        """Road lengths (m) from init over the cells ok at grade <= grade."""
+        self.calls += 1
+        return _dijkstra(self.h, ok, self.T.wet, self.one, init, np.zeros(init.shape), DX, grade, ROUTE["kg"],
+                         ROUTE["bridge"], ROUTE["bridge_cost"], ROUTE["low_bank"], ROUTE["low_pen"], -1, 1.0)[1]
+
     def init_at(self, cells, r_m=0.0):
         """Init cost 0 at the cells (or the passable cells within r_m)."""
         init = np.full(self.T.h.shape, np.inf)
@@ -1529,8 +1542,13 @@ def link_check(T, R, a, b):
         r = edge_check(T, R, a, b)
         r["cross"] = True
         if not r["ok"]:
-            what = "ridge link" if T.region[a] != T.region[b] else "no-road link (road pockets)"
-            r.update(sea=True, ridge=True, why=[f"{what}: " + "; ".join(r["why"])])
+            side = bool(T.region[a] != T.region[b])
+            lvl = getattr(T, "ridges", {}).get(int(T.mass_lab[a]), {}).get("level")
+            design = side and lvl is not None and lvl <= 1
+            what = ("ridge link (by design: open level %d, %s)" % (lvl, RIDGE_LEVELS[lvl]) if design
+                    else "ridge link" if side else "no-road link (road pockets)")
+            r.update(sea=True, ridge=True, side_link=side, by_design=design,
+                     why=[what if design else f"{what}: " + "; ".join(r["why"])])
         return r
     return dict(D=cdist(a, b), water=T.water_run(a, b)[0], low=False, L=np.inf, ratio=np.inf, ok=False, sea=True,
                 warn=False, why=["sea link (towns on different landmasses)"], path=[], bridge=0.0, low_bridge=False)
@@ -1580,7 +1598,7 @@ def ridge_sides(T, R, mk):
     """Split a landmass along its dividing ridge: by the crest line
     (ridge_spine), else by road lengths alone (ridge_roads: sides no road
     joins). Returns (side masks, crest height m, detour across, within,
-    road between the sides) or None."""
+    road between the sides, measured open level) or None."""
     return ridge_spine(T, R, mk) or ridge_roads(T, R, mk)
 
 
@@ -1599,6 +1617,27 @@ def lowland_points(T, m, n, gap=1000.0):
         pts.append(cand[k])
         dmin = np.minimum(dmin, np.hypot(*(cand - cand[k]).T) * DX)
     return [tuple(int(v) for v in p) for p in pts]
+
+
+def ridge_open_level(T, R, A, B, crest, beyond=None):
+    """Openness of a dividing ridge when settings.json has no
+    ridge.open_level (older maps), by road between the sides: 0 sealed (no
+    road even at 18 % grade), 1 hard (only a steep pass, <= 18 %), 2
+    moderate (a pass at <= 10 % or a way round), 3 open (both: a crossing
+    within the crest's span, and a low road, <= 0.3 x the crest, past an
+    end)."""
+    span = np.ones(A.shape, bool) if beyond is None else ~beyond
+    low = T.land & (T.h < min(150.0, 0.4 * crest)) & (T.slope < 0.12)     # lowland on each side, not the crest
+    init = np.where(A & span & low, 0.0, np.inf)
+    tgt = B & span & low
+
+    def reach(ok, grade):
+        return bool(np.isfinite(R.run_ok(init, ok, grade)[tgt]).any())
+    if not reach(R.ok, ROUTE["grade"]):
+        return 1 if reach(R.ok & span, 0.18) else 0
+    over = reach(R.ok & span, ROUTE["grade"])
+    round_ = reach(R.ok & (~span | (T.h <= max(60.0, 0.3 * crest))), ROUTE["grade"])
+    return 3 if over and round_ else 2
 
 
 def ridge_spine(T, R, mk):
@@ -1692,7 +1731,7 @@ def ridge_spine(T, R, mk):
     crest = float(np.median(hc))
     if dc < RIDGE_DETOUR or crest < RIDGE_CREST:
         return None
-    return (A, B), crest, dc, dw, road
+    return (A, B), crest, dc, dw, road, ridge_open_level(T, R, A, B, crest, beyond)
 
 
 def ridge_roads(T, R, mk):
@@ -1755,7 +1794,9 @@ def ridge_roads(T, R, mk):
     rim = ndimage.binary_dilation(A, structure=np.ones((3, 3))) & B
     crest = float(np.percentile(T.h[rim], 75)) if rim.any() else 0.0
     road = bool(np.isfinite(la[tuple(pts[b])]))                     # a road over the pass or round an end
-    return ((A, B), crest, dc, dw, road) if crest >= RIDGE_CREST else None
+    if crest < RIDGE_CREST:
+        return None
+    return (A, B), crest, dc, dw, road, ridge_open_level(T, R, A, B, crest)
 
 
 def make_regions(T, R):
@@ -1766,6 +1807,7 @@ def make_regions(T, R):
     T.reg = [{id, name, kind, mass, km2, centre, mask, crest}]."""
     T.region = np.zeros(T.h.shape, np.int32)
     T.unit = T.mass_lab.astype(np.int64)
+    T.ridges = {}                            # landmass -> dict(level, source, measured, crest)
     T.reg = []
     cnt = np.bincount(T.mass_lab.ravel(), minlength=int(T.mass_lab.max()) + 1) * DX * DX / 1e6
     cnt[0] = 0
@@ -1799,13 +1841,21 @@ def make_regions(T, R):
         if split is None:
             add(mk, "volcano" if volc else "island", int(k), name)
             continue
-        (A, B), crest, dc, dw, road = split
+        (A, B), crest, dc, dw, road, level = split
+        info = (T.settings.get("ridge") or {}) if k == big else {}   # the generator's record: logged only,
+        given = info.get("open_level")                                 # the router decides (no grade is
+        T.ridges[int(k)] = dict(level=level, given=given, crest=crest)  # guaranteed)
         for side in (A, B):
             si, sj = np.nonzero(side)
             add(side, "side", int(k), f"{name} {compass(si.mean() - c[0], sj.mean() - c[1])} side", crest)
         T.unit[B] = int(T.unit.max()) + 1    # two road units: one street MST edge between them at most
         log(f"  {name}: dividing ridge (crest ~{crest:.0f} m) - road / straight across {dc:.1f}, within {dw:.1f}"
-            + ("" if road else "; no road (grade <= 10 %) over or round it"))
+            + ("" if road else "; no road (grade <= 10 %) over or round it")
+            + f"; open level {level} ({RIDGE_LEVELS[level]}, by our roads at <= 10 % / 18 %"
+            + (f"; settings.json: open_level {given}" if given is not None else "")
+            + "".join(f", {key} {val}" for key, val in info.items() if "grade" in key) + ")"
+            + ("; no road over or round it: one street edge crosses it by design (ridge link), supply by ship"
+               if level <= 1 else ""))
     if small.any():
         add(small, "islets", 0, "islets")
     pocket = road_pockets(T, R)              # road units: landmass x ridge side x road pocket
@@ -2273,7 +2323,12 @@ class TownPicker:
         res = [self.check(sel[a], sel[b]) for a, b in edges]
         bad = (sum(not r["ok"] and not r.get("sea") for r in res)
                + mst_split(self.T, [s["ij"] for s in sel], res, edges))
-        return (bad, sum(r["warn"] for r in res)), edges, res
+        warn = sum(r["warn"] for r in res)
+        sealed = sum(v["level"] <= 1 for v in getattr(self.T, "ridges", {}).values())
+        if sealed or getattr(self.T, "ridges", None):    # ridge links: one per sealed ridge, else avoided
+            bad += max(0, sum(bool(r.get("by_design")) for r in res) - sealed)
+            warn += 3 * sum(bool(r.get("side_link")) and not r.get("by_design") for r in res)
+        return (bad, warn), edges, res
 
     def fits(self, s):
         return self.evaluate(self.chosen + [s])[0][0] == 0 and self.landing(s)
@@ -3829,7 +3884,9 @@ def log_interaction(T, R, towns, industries, links):
         else:                                # same landmass, two sides of the ridge: the road over or round it
             rt = R.route(ln["src"], ln["dst_ij"])
             hm = max((float(T.h[c]) for c in rt["path"]), default=0.0)
-            how = ("no road (ship or tunnel)" if not np.isfinite(rt["length"]) else
+            sealed = getattr(T, "ridges", {}).get(int(a["mass"]), {}).get("level", 9) <= 1
+            how = (("by ship round the island (or a tunnel)" if sealed else "no road (ship or tunnel)")
+                   if not np.isfinite(rt["length"]) else
                    f"over the pass ({hm:.0f} m)" if hm >= max(120.0, 0.5 * a["crest"]) else "round the ridge")
         what = (f"{ln['tag']} -> {ln['dst']}" if ln["kind"] == "input" else f"{ln['grp']} ({ln['tag']}) -> {ln['dst']}")
         log(f"  {a['name']:>24} -> {b['name']:<24} {what:<40} {how}, route {ln['L'] / 1000:.1f} km")
@@ -3869,7 +3926,8 @@ def log_mst(towns, edges, res):
         for (a, b), r in sea:
             log(f"  {towns[a]['name']:>{w}} ~ {towns[b]['name']:<{w}} {r['D'] / 1000:5.2f} km, "
                 + ((f"across the ridge, road {r['L'] / 1000:.1f} km (x{r['ratio']:.1f})" if np.isfinite(r["L"])
-                    else "across the ridge, no road") if r.get("ridge") else f"{r['water']:4.0f} m of sea on the line"))
+                    else "across the ridge, no road") + (" - ridge link (by design)" if r.get("by_design") else "")
+                   if r.get("ridge") else f"{r['water']:4.0f} m of sea on the line"))
 
 
 def log_masses(T, towns, res, edges):
@@ -4037,7 +4095,7 @@ def render(T, towns, industries, path, title, edges=(), res=(), links=(), cov=No
     if any(r.get("sea") for r in res):
         rows2.append(("sea link (ships)", "e:sea"))
     if any(r.get("ridge") for r in res):
-        rows2.append(("ridge link (route too long / none)", "e:ridge"))
+        rows2.append(("ridge link (by design / route too long)", "e:ridge"))
     if regs:
         rows2 += [("region border", "e:region"), ("cross-region input / supply", "e:cross")]
     rows2 += [("road route", "e:route"),
