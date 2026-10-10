@@ -456,7 +456,10 @@ def make_island_layout(nc, rng, dxc, P, water=0.57):
     steep_out = np.clip(sig * d_sp / ((1.0 - P["isl_spine_off"]) * Lb), 0.0, None)
     # near an open end a coastal strip runs along the steep side's foot (as
     # on Taiwan's east coast), so the way round reaches that side's bays
-    wrap = smoothstep(P["ridge_wrap_w"] + 250.0, P["ridge_wrap_w"], dist_in) * main_land
+    # (their inner edges wander: no hill front parallel to the coast)
+    edge_n = spectral_noise(nc, gv, beta=2.8, lmax=2500 / dxc, lmin=350 / dxc, pad=1.3)
+    edge_n /= edge_n.std() + 1e-9
+    wrap = smoothstep(P["ridge_wrap_w"] + 250.0, P["ridge_wrap_w"], dist_in + 220.0 * edge_n) * main_land
     ew = np.zeros_like(a_n)
     if ends[0]:
         ew = np.maximum(ew, wrap * smoothstep(lo_end - P["ridge_wrap"], lo_end - P["ridge_wrap"] + 0.1, -a_n))
@@ -484,7 +487,7 @@ def make_island_layout(nc, rng, dxc, P, water=0.57):
     qp = float(np.quantile(pp[main_land & (plain > 0.5)], P["isl_plain_gaps"])) if (plain > 0.5).any() else 0.0
     plain *= smoothstep(qp - 0.25, qp + 0.25, pp)
     # ... but a continuous coastal bench joins them round the spur toes
-    bench = smoothstep(P["isl_bench_w"] + 200.0, P["isl_bench_w"], dist_in) * (~steep) * main_land
+    bench = smoothstep(P["isl_bench_w"] + 200.0, P["isl_bench_w"], dist_in + 180.0 * edge_n) * (~steep) * main_land
     plain = np.maximum(np.maximum(np.maximum(plain, bench), ew) * main_land, sat_plain)
     if plateau is not None:
         # its low coast: a coastal flat (terrace, beach)
@@ -613,16 +616,15 @@ def plateau_table(hc, ocean_c, zones, dxc, P, seed):
     after the evolution:
     - its outline: the drowned evolved coast smoothed (no star arms of
       spurs between drowned valleys) with gentle lobes;
-    - the top: tilted from ~0.72 of its height on the down-tilt side to
-      isl_plateau_top_* (as its size allows) on the up-tilt side, running to
-      the brink; rolling karst relief (low knolls and hollows, plateau_roll
-      m) with shallow dry valleys following the evolved drainage;
+    - the block: tilted, rising from a small coastal flat on its down-tilt
+      side at plateau_ramp (a winding road climbs the flank) and flattening
+      into the tableland of its upper half, isl_plateau_top_* high as its
+      size allows; rolling karst relief on the top (low knolls and hollows,
+      plateau_roll m) and dry valleys following the evolved drainage,
+      shallow on the top and deeper down the flank (broad spurs between);
     - the edges: on the up-tilt side sea cliffs (isl_plateau_cliff_deg)
-      from the shore to the brink; on the down-tilt side a lower, gentler
-      slope (isl_plateau_edge_low) dissected into spurs and valleys that
-      reach the sea, with one broad undissected spur (plateau_spur) rising
-      from a small coastal flat to the top, the way up for a winding road;
-      the brink rounded there, sharp at the cliffs;
+      from the shore to the brink, steep dissected slopes
+      (isl_plateau_edge_low) on the sides; the brink rounded there;
     - the town site in the middle of the top, where the karst is calmer.
     Returns the heights, the sea mask, info (top height, the calm site,
     the top's weight for dolines) or None."""
@@ -644,7 +646,6 @@ def plateau_table(hc, ocean_c, zones, dxc, P, seed):
         return hc, ocean_c, None
     land = ndimage.binary_fill_holes(lab == int(np.argmax(np.bincount(lab.ravel())[1:])) + 1)
     oc = (ocean_c & ~land) | (pm0 & ~land)
-    t = pl["t"]
     dco = ndimage.distance_transform_edt(land) * dxc
     r_eff = math.sqrt(land.sum() * dxc * dxc / math.pi)
     top_hi = min(rng.uniform(P["isl_plateau_top_min"], P["isl_plateau_top_max"]), 0.25 * r_eff)
@@ -657,62 +658,57 @@ def plateau_table(hc, ocean_c, zones, dxc, P, seed):
     A = A.reshape(hc.shape)
     vw = ndimage.gaussian_filter(smoothstep(0.03e6, 0.5e6, A) * land, 3.0)
     vw = np.clip(vw / max(float(vw.max()), 1e-6) * 1.6, 0.0, 1.0)
-    # the edges: cliffs up-tilt, a dissected slope down-tilt; one broad,
-    # undissected spur there (the way up: a winding road climbs it) rising
-    # gently from a small coastal flat
-    up = smoothstep(0.45, 0.75, t)
+    # the block: tilted across the island's own land (tl 0 at the down-tilt
+    # coast, 1 at the up-tilt one), steepest (plateau_ramp) where it comes
+    # down to the sea and flattening towards the up-tilt brink, z = top
+    # (1 - (1 - tl)^p): the down-tilt flank is the way up (a winding road
+    # climbs it), the upper half is the tableland
+    yy, xx = np.mgrid[0:nc, 0:nc]
+    ca, sa = math.cos(pl["tilt"]), math.sin(pl["tilt"])
+    proj = (xx * dxc - pl["cx"]) * ca + (yy * dxc - pl["cy"]) * sa
+    pmn, pmx = float(proj[land].min()), float(proj[land].max())
+    L_t = max(pmx - pmn, 1.0)
+    tl = np.clip((proj - pmn) / L_t, 0.0, 1.0)
+    top_hi = min(top_hi, P["plateau_ramp"] * L_t / 1.8)
+    pw = float(np.clip(P["plateau_ramp"] * L_t / top_hi, 1.6, 2.4))
+    z_blk = top_hi * (1.0 - (1.0 - tl) ** pw)
+    up = smoothstep(0.65, 0.9, tl)
+    # the town site: the middle of the upper half, where the karst is calmer
     s_e = P["isl_plateau_edge_low"] + (math.tan(math.radians(P["isl_plateau_cliff_deg"]))
                                         - P["isl_plateau_edge_low"]) * up
-    yy, xx = np.mgrid[0:nc, 0:nc]
-    roll_acc = spectral_noise(nc, rng, beta=2.6, lmax=500 / dxc, lmin=80 / dxc, pad=1.3)
-    coast = land & ~ndimage.binary_erosion(land)
-    cyc, cxc = [float(q.mean()) for q in np.nonzero(land)]
-    fy, fx = np.nonzero(coast & (t <= np.quantile(t[coast], 0.15)))
-    jf = int(rng.integers(fy.size))
-    # a band from the foot towards the island's middle (and on until it
-    # meets the top), its floor rising from the coastal flat
-    ux, uy = cxc - fx[jf], cyc - fy[jf]
-    ul = max(math.hypot(ux, uy), 1.0)
-    ux, uy = ux / ul, uy / ul
-    along = ((xx - fx[jf]) * ux + (yy - fy[jf]) * uy) * dxc
-    lat = (-(xx - fx[jf]) * uy + (yy - fy[jf]) * ux) * dxc
-    # (it winds, and its width varies: a natural valley, not a cutting)
-    wob = (150.0 * np.sin(along / 300.0 + rng.uniform(0, 2 * math.pi))
-           + 60.0 * np.sin(along / 110.0 + rng.uniform(0, 2 * math.pi)))
-    wid = 1.0 + 0.3 * np.sin(along / 220.0 + rng.uniform(0, 2 * math.pi))
-    lw_ = np.abs(lat - wob * smoothstep(0.0, 250.0, along)) / wid
-    env_acc = (1.5 + 0.03 * np.clip(along, 0.0, 150.0) + P["plateau_spur"] * np.maximum(along - 150.0, 0.0)
-               + 5.0 * smoothstep(80.0, 200.0, lw_) + 0.8 * roll_acc)
-    acc = (smoothstep(250.0, 140.0, lw_) * smoothstep(-80.0, 20.0, along) * land
-           * smoothstep(top_hi * 1.1, top_hi * 0.95, env_acc))
-    # the town site: the middle of the top (the table, inside its brink),
-    # where the karst is calmer
-    z0_tab = top_hi * (0.72 + 0.28 * t)
     env0 = 2.0 + s_e * dco
-    tab0 = land & (z0_tab <= env0) & (acc < 0.5)
+    tab0 = land & (tl > 0.55) & (z_blk <= env0)
     dtab = ndimage.distance_transform_edt(tab0) if tab0.any() else dco
     cy, cx = np.unravel_index(int(np.argmax(dtab)), dtab.shape)
     calm = smoothstep(150.0, 450.0, np.hypot(yy - cy, xx - cx) * dxc)
     roll = spectral_noise(nc, rng, beta=2.8, lmax=1500 / dxc, lmin=350 / dxc, pad=1.3)
     roll /= roll[land].std() + 1e-9
-    z_tab = (z0_tab + P["plateau_roll"] * roll * (0.3 + 0.7 * calm)
-             - P["plateau_dry_valley"] * vw * (0.4 + 0.6 * calm))
+    # rolling karst on the top, dry valleys shallow there and deeper down
+    # the flank, where they part it into broad spurs
+    dv = P["plateau_dry_valley"] * (0.5 + 2.5 * (1.0 - tl) ** 1.5) * vw * (0.4 + 0.6 * calm)
     sg = 300.0 / dxc
     hs = ndimage.gaussian_filter(np.where(land, hc, 0.0), sg) / np.maximum(ndimage.gaussian_filter(land * 1.0, sg), 1e-3)
     rel = np.clip(hc - hs, -50.0, 40.0)
+    z_tab = (z_blk + P["plateau_roll"] * roll * (0.3 + 0.7 * calm) * smoothstep(0.2, 0.6, tl) - dv
+             + 0.35 * rel * (1.0 - smoothstep(0.3, 0.6, tl)) * smoothstep(0.0, 200.0, dco))
+    # a small coastal flat where the flank meets the sea
+    down = 1.0 - smoothstep(0.15, 0.35, tl)
+    z_flat = 1.5 + 0.02 * np.minimum(dco, 160.0) + P["plateau_ramp"] * np.maximum(dco - 160.0, 0.0)
+    z_tab = np.where(down > 0, z_tab * (1.0 - down) + np.minimum(z_tab, z_flat) * down, z_tab)
+    # the edges: sea cliffs up-tilt, steep wooded slopes on the flanks
+    # (dissected), nothing extra where the block itself comes down
     reach = np.maximum(top_hi * 0.85 / np.maximum(s_e, 0.05), 50.0)
-    dis = (1.0 - up) * (1.0 - smoothstep(0.3, 1.0, dco / reach)) * (1.0 - acc)
-    env = env0 * (1.0 - acc) + env_acc * acc
-    z_edge = env + dis * (0.7 * rel - np.minimum(0.35 * top_hi * vw, 0.6 * (env - 2.0)))
-    # the brink: rounded on the gentle side, sharp at the cliffs
+    dis = (1.0 - up) * (1.0 - smoothstep(0.3, 1.0, dco / reach))
+    z_edge = env0 + dis * (0.6 * rel - np.minimum(0.3 * top_hi * vw, 0.5 * (env0 - 2.0)))
+    # the brink: rounded on the flanks, sharp at the cliffs
     k = 6.0 + 30.0 * (1.0 - up)
     hh = np.clip(k - np.abs(z_tab - z_edge), 0.0, None) / k
     z = np.minimum(z_tab, z_edge) - hh * hh * k / 4.0
     out = np.where(land, np.maximum(z, 1.0), np.where(oc & pm0, -3.0, hc))
-    # the way up's floor is kept smooth at 4 m (counted as flat floor)
-    spur = acc * (z_edge < z_tab - 2.0)
-    info = dict(top=float(top_hi), site=(int(cy), int(cx)), land=land, spur=spur,
-                table=(land & (z_tab <= z_edge + 1.0)).astype(np.float64))
+    # the low coast is kept smooth at 4 m (no gullies notching the shore)
+    info = dict(top=float(top_hi), site=(int(cy), int(cx)), land=land,
+                spur=land * smoothstep(20.0, 6.0, out),
+                table=(land & (tl > 0.5) & (z_tab <= z_edge + 1.0)).astype(np.float64))
     return out, oc, info
 
 
@@ -1617,6 +1613,9 @@ def _tilt_hollows(out, h, ocean, P):
         dist = ndimage.distance_transform_edt(mk) * PX_FINE
         cap = ndimage.maximum_filter(hw, size=9)
         new = np.minimum(lvl + P["land_pit_grad_hill"] * dist, cap)
+        # smoothed (the distance field would leave facets and rays) and
+        # given back some of the ground's own grain
+        new = ndimage.gaussian_filter(new, 4.0) + 0.5 * (hw - ndimage.gaussian_filter(hw, 3.0))
         ow[m] = np.maximum(ow[m], new[m])
     return out
 
@@ -1701,7 +1700,7 @@ def hong_island(h, ocean, cx, cy, rng, P, room=1e9):
     n = h.shape[0]
     px = PX_FINE
     R = min(rng.uniform(2.0 * P["isl_hong_r_min"], 2.0 * P["isl_hong_r_max"]),
-            max(room - P["isl_hong_terrace"] - P["isl_hong_channel"], room - 300.0 - P["isl_hong_channel"]))
+            max(room - P["isl_hong_terrace"] - P["isl_hong_channel"], room - 160.0 - P["isl_hong_channel"]))
     W = max(R * 1.6, R * 1.3 + 1.4 * P["isl_hong_terrace"]) + 40.0
     y0, y1 = max(0, int((cy - W) / px)), min(n, int((cy + W) / px) + 1)
     x0, x1 = max(0, int((cx - W) / px)), min(n, int((cx + W) / px) + 1)
@@ -1937,13 +1936,19 @@ def islet_pads(h, ocean, exclude, px, P, seed):
         dy, dx = (Y - cy) * px, (X - cx) * px
         d = np.hypot(dy, dx)
         th = np.arctan2(dy, dx)
-        # a lobed core, never inside the radius Rp ...
-        lob = 0.2 * (0.5 + 0.5 * np.cos(2 * th + rng.uniform(0, 2 * math.pi))) \
-            + 0.12 * (0.5 + 0.5 * np.cos(3 * th + rng.uniform(0, 2 * math.pi)))
+        # an irregular core (several lobes and a noisy edge, never a disc),
+        # never inside the radius Rp ...
+        pn_ = spectral_noise(max(hw.shape), rng, beta=2.4, lmax=220 / px, lmin=40 / px)[:hw.shape[0], :hw.shape[1]]
+        lob = (0.35 * (0.5 + 0.5 * np.cos(2 * th + rng.uniform(0, 2 * math.pi)))
+               + 0.22 * (0.5 + 0.5 * np.cos(3 * th + rng.uniform(0, 2 * math.pi)))
+               + 0.12 * (0.5 + 0.5 * np.cos(5 * th + rng.uniform(0, 2 * math.pi)))
+               + 0.18 * np.clip(pn_ + 0.5, 0.0, None))
         de = d / (1.0 + lob)
-        inner = mw & (de <= Rp)
         z_hi = P["pad_ramp"] * (dwc - Rp) + 1.0
-        z_p = float(np.clip(np.median(hw[inner]), 2.0, z_hi))
+        z_p = float(np.clip(np.median(hw[mw & (d <= Rp)]), 2.0, z_hi))
+        # (the lobes reach out only over ground not much above the bench: they
+        # do not bite into the hills)
+        inner = mw & ((d <= Rp) | ((de <= Rp) & (hw <= z_p + P["pad_spread_h"])))
         # ... tilted seawards, a faint swell, spreading along the ground at
         # about its height (the bench follows the contours: it stops against
         # the hill and runs out along shoulders and low ground), never
@@ -1959,20 +1964,28 @@ def islet_pads(h, ocean, exclude, px, P, seed):
         # convex top; it keeps the hillside's own spurs, hollows and grain,
         # so it reads as the hill's lower slope, not a smooth scoop
         cut_l = ndimage.gaussian_filter(np.maximum(hw - surf, 0.0), 6.0)
-        blend = np.maximum(P["pad_blend"], 2.0 * cut_l)
+        blend = np.maximum(P["pad_blend"], 3.0 * cut_l)
         en = spectral_noise(max(hw.shape), rng, beta=2.6, lmax=260 / px, lmin=30 / px)[:hw.shape[0], :hw.shape[1]]
         t = np.clip(ndimage.distance_transform_edt(~reg) * px / (blend * np.clip(1.0 + 0.55 * en, 0.35, 1.9)),
                     0.0, 1.0)
         t = np.where(reg, 0.0, ndimage.gaussian_filter(t, 4.0))     # no facet lines from the distance field
         # fill side: a straight ramp down to the natural ground; cut side:
         # a riser steepest midway
-        w = np.where(hw < surf, t, t * t * (3.0 - 2.0 * t))
+        w0 = np.where(hw < surf, t, t * t * (3.0 - 2.0 * t))
         relief = hw - ndimage.gaussian_filter(hw, 10.0)
-        new = surf + (hw - surf) * w + 0.7 * relief * (1.0 - w) * np.sqrt(t) * (hw > surf)
-        # a beach face to the water, no wall: near the shore the terrace or its
-        # ramp is no higher than a gentle rise from the waterline allows
-        new = np.minimum(new, np.maximum(hw, 0.4 + P["pad_beach"] * dw))
-        new = np.where(mw, np.maximum(new, np.minimum(hw, 0.4)), hw)
+        disc = np.hypot(Y - cy, X - cx) * px <= 150.0
+        # the bench keeps part of the ground's own relief (no dead-flat disc):
+        # as much as still leaves it <= pad_slope within 150 m
+        for keep in (P["pad_keep"], 0.5 * P["pad_keep"], 0.2 * P["pad_keep"], 0.0):
+            w = keep + (1.0 - keep) * w0
+            new = surf + (hw - surf) * w + 0.7 * relief * (1.0 - w) * np.sqrt(t) * (hw > surf)
+            # a beach face to the water, no wall: near the shore the terrace or
+            # its ramp is no higher than a gentle rise from the waterline allows
+            new = np.minimum(new, np.maximum(hw, 0.4 + P["pad_beach"] * dw))
+            new = np.where(mw, np.maximum(new, np.minimum(hw, 0.4)), hw)
+            gy, gx = np.gradient(new, px)
+            if float(ndimage.uniform_filter(np.hypot(gx, gy), 5)[disc & mw].mean()) <= P["pad_slope"]:
+                break
         out[y0:y1, x0:x1] = new
         pads.append(dict(y=cy + y0, x=cx + x0, r=Rp, z=z_p, km2=area / 1e6, built=True))
     return out, pads
@@ -2239,11 +2252,13 @@ def _route_round_ok(hc, ocean_c, zones, dxc, width):
     return _connects(core, A, B)
 
 
-def _route_corridor(hc, ocean_c, zones, dxc, P):
-    """Lower a corridor (route_round_w wide, gentle sides) along the
-    cheapest low path between the lowlands of the ridge's two sides that
-    stays off the high crest, so the way round exists. Only lowers.
-    Returns the heights and the corridor's weight (0-1)."""
+def _route_corridor(hc, ocean_c, zones, dxc, P, f_min):
+    """Make the way round by lowering the hills along the cheapest low path
+    between the lowlands of the ridge's two sides that stays off the high
+    crest: the path's floor graded (<= 5 %), and the relief above it scaled
+    down towards it by up to f_min, fading over route_lower_w across the
+    path. The hills keep their shapes, only lower: no cut bench, no flat
+    strip. Only lowers. Returns the heights and the lowering's weight."""
     land = ~ocean_c
     lab, n = ndimage.label(land, structure=np.ones((3, 3)))
     main = lab == int(np.argmax(np.bincount(lab.ravel())[1:])) + 1
@@ -2304,33 +2319,39 @@ def _route_corridor(hc, ocean_c, zones, dxc, P):
     on[path[:, 0], path[:, 1]] = False
     dist, (iy, ix) = ndimage.distance_transform_edt(on, return_indices=True)
     dist *= dxc
-    zmap = np.full(hc.shape, np.inf)
-    zmap[path[:, 0], path[:, 1]] = zp
-    half = 0.5 * P["route_round_w"] + 120.0
-    zc = zmap[iy, ix] + 0.25 * np.maximum(dist - half, 0.0)
-    return (np.where(main & (dist < half + 400.0), np.minimum(hc, zc), hc),
-            np.where(main, smoothstep(half + 150.0, half, dist), 0.0))
+    # the level the hills are lowered towards: the path's floor, spread
+    # smoothly (a normalised blur, no rays from the nearest path point)
+    zsum = np.zeros(hc.shape)
+    cnt = np.zeros(hc.shape)
+    np.add.at(zsum, (path[:, 0], path[:, 1]), zp)
+    np.add.at(cnt, (path[:, 0], path[:, 1]), 1.0)
+    sgb = 250.0 / dxc
+    base = ndimage.gaussian_filter(zsum, sgb) / np.maximum(ndimage.gaussian_filter(cnt, sgb), 1e-6)
+    base = np.where(ndimage.gaussian_filter(cnt, sgb) > 1e-4, base, float(zp.mean()))
+    wl = np.exp(-(dist / P["route_lower_w"]) ** 2) * main
+    f = 1.0 - (1.0 - f_min) * wl
+    return np.where(main & (hc > base), base + (hc - base) * f, hc), wl
 
 
 def ensure_route_round(hc0, ocean_c, zones, dxc, P, seed, w):
     """The way round the ridge must exist: if no gentle strip (< 8 %,
-    route_round_w wide) joins the two sides, the alluvial fill in the open
-    end's gap and along the windward strip there is raised step by step
-    (route_boost m each) until one does. hc0: heights before the fill.
+    route_round_w wide) joins the two sides, the hills along the cheapest
+    low path round the open end are lowered step by step (their relief
+    scaled down, not cut) until one does. hc0: heights before the fill.
     Returns heights, plain weight and the number of steps."""
-    hc, _ = alluvial_fill(hc0, ocean_c, zones, dxc, P, seed)
-    band = ndimage.gaussian_filter(zones["endlow"], 8.0)             # broad: no tilted steps
-    for k in range(4):
-        if _route_round_ok(hc, ocean_c, zones, dxc, P["route_round_w"] + 150.0):
-            return hc, w, k
-        hc, w = alluvial_fill(hc0, ocean_c, zones, dxc, P, seed, boost=(k + 1) * P["route_boost"] * band)
-    if _route_round_ok(hc, ocean_c, zones, dxc, P["route_round_w"] + 150.0):
-        return hc, w, 4
-    # last resort: a low col along the cheapest low path round the open
-    # end(s), lowered to that path's smoothed floor with gentle sides
-    hc, corr = _route_corridor(hc, ocean_c, zones, dxc, P)
-    # the corridor is a plain too: no gullies cut across it at 4 m
-    return hc, np.maximum(w, corr), 5
+    hc, w = alluvial_fill(hc0, ocean_c, zones, dxc, P, seed)
+    width = P["route_round_w"] + 150.0
+    if _route_round_ok(hc, ocean_c, zones, dxc, width):
+        return hc, w, 0
+    out = hc
+    for k, f_min in enumerate((0.6, 0.45, 0.32, 0.22)):
+        out, wl = _route_corridor(hc, ocean_c, zones, dxc, P, f_min)
+        if wl.any():
+            ys, xs = np.nonzero(wl > 0.5)
+            zones["route_lowered"] = (float(xs.mean()) * dxc, float(ys.mean()) * dxc) if ys.size else None
+        if _route_round_ok(out, ocean_c, zones, dxc, width):
+            return out, w, k + 1
+    return out, w, 5
 
 
 def ensure_ridge(hc, ocean_c, zones, P, dxc):
@@ -2626,16 +2647,25 @@ def pass_valleys(hc, ocean_c, zones, dxc, P, seed):
             jj = jmap[jy, jx]
             Wc = W[jj]
             dw = np.minimum(dist, Wc) / Wc
-            floor = zt[jj] + P["pass_floor_dish"] * dw * dw
+            # a natural floor: low swells and hollows, not an even strip
+            tex = spectral_noise(max(dist.shape), rng, beta=2.6, lmax=350 / dxc, lmin=40 / dxc)[:dist.shape[0], :dist.shape[1]]
+            floor = zt[jj] + P["pass_floor_dish"] * dw * dw + P["pass_floor_tex"] * tex * smoothstep(0.0, 300.0, S[jj])
             win = out[y0:y1, x0:x1]
             own = ndimage.uniform_filter((owner[y0:y1, x0:x1] == k_).astype(np.float64), 3)
             lw = land[y0:y1, x0:x1] & (own > 0.0)
-            # cut: the floor, its sides rising at about hillslope steepness
-            surf = floor + P["pass_side_slope"] * np.maximum(dist - Wc, 0.0)
-            cut = np.where(lw, np.maximum(win - surf, 0.0), 0.0)
-            # the cut's upper edge rounded (the natural slope above it lowered a little)
-            cut = np.where(lw, np.maximum(cut, 0.8 * ndimage.gaussian_filter(cut, 1.5)), 0.0) * own
-            new = win - cut
+            # cut: where the floor is lowered, the valley sides are lowered
+            # with it, their relief scaled down towards the floor over a
+            # reach that grows with the cut (no cut faces, no edge arcs: the
+            # hillsides keep their own spurs and gullies)
+            fl_s = ndimage.gaussian_filter(floor, 2.0)
+            need_cut = ndimage.gaussian_filter1d(np.maximum(sd["zn"] - zt, 0.0), 3.0)
+            reach = np.maximum(P["pass_side_reach"], need_cut[jj] / P["pass_side_slope"])
+            cw = smoothstep(0.5, 6.0, need_cut[jj])
+            dn = spectral_noise(max(dist.shape), rng, beta=2.4, lmax=300 / dxc, lmin=50 / dxc)[:dist.shape[0], :dist.shape[1]]
+            fsc = np.clip((dist + 0.25 * reach * dn - Wc) / reach, 0.0, 1.0)    # (an uneven edge, no rings)
+            fsc = 1.0 - (1.0 - fsc * fsc * (3.0 - 2.0 * fsc)) * cw
+            new = np.where(lw & (win > fl_s), fl_s + (win - fl_s) * fsc, win)
+            new = win - (win - new) * own
             # fill (only along the reach that needs it): wall to wall, everything
             # below the floor connected to the valley line, reaching into side
             # valleys with a gentle rise
@@ -2650,11 +2680,15 @@ def pass_valleys(hc, ocean_c, zones, dxc, P, seed):
                 new = np.where(fm, new + (np.minimum(surf_f, new + fill_d + 5.0) - new) * own, new)
                 # a concave footslope where the raised floor meets the valley sides
                 ex = new - surf_f
-                foot = lw & ~fm & (ex > 0.0) & (ex < 20.0) & ndimage.binary_dilation(fm, iterations=4)
-                tf = np.clip(ex / 20.0, 0.0, 1.0)
+                foot = lw & ~fm & (ex > 0.0) & (ex < 40.0) & ndimage.binary_dilation(fm, iterations=8)
+                tf = np.clip(ex / 40.0, 0.0, 1.0)
                 new = np.where(foot, surf_f + ex * tf * tf * (3.0 - 2.0 * tf), new)
+                # the fill's edge softened (no sharp tub rim)
+                edge = ndimage.binary_dilation(fm, iterations=3) & ~ndimage.binary_erosion(fm, iterations=3) & lw
+                new = np.where(edge, ndimage.gaussian_filter(new, 1.5), new)
             out[y0:y1, x0:x1] = new
-            fl = np.maximum(smoothstep(1.3, 0.8, dist / Wc) * lw, fm)
+            # (partly: the 4 m incision still runs a small channel down it)
+            fl = P["pass_floor_w"] * np.maximum(smoothstep(1.3, 0.8, dist / Wc) * lw, fm)
             wfloor[y0:y1, x0:x1] = np.maximum(wfloor[y0:y1, x0:x1], fl)
             approaches.append(dict(py=sd["py"], px=sd["px"], S=S, z=zt, saddle=zs_new, saddle0=zs,
                                    grade=gg, cut=cut_d, fill=fill_d))
@@ -2926,6 +2960,10 @@ def generate(args, P, theme):
                                flow_random=P["flow_random"], seed=seed)
     hc[ocean_c] = np.minimum(bathy, -0.5)
     hc = raise_relief(hc, order, rcv, A, zones["mtn"], ocean_c | held, P)
+    # the islets' domes: less raised (their flanks otherwise reach the slope
+    # cap and are planed into facets)
+    sat = zones["sat_land"] & ~zones["main_land"] & ~ocean_c
+    hc = np.where(sat, hc * P["sat_relief"], hc)
     hc, lift, lower = ensure_ridge(hc, ocean_c, zones, P, dxc)
     log(f"ridge relief scaled x{lift:.2f} where the crest was low, x{lower:.2f} where high "
         f"(cap {rd['crest_max']:.0f} m)")
@@ -2945,14 +2983,14 @@ def generate(args, P, theme):
         hc = np.where(pmk, hc0, hc)
         w_bp = np.where(pmk, 0.0, w_bp)
     log(f"alluvial plains: {(w_bp > 0.9).sum() * dxc ** 2 / 1e6:.1f} km^2"
-        + (f" (end gap filled higher {n_boost}x for the way round)" if n_boost else ""))
+        + (f" (hills round the open end lowered, step {n_boost}, for the way round)" if n_boost else ""))
     if args.debug:
         Image.fromarray(colorize(hc, dxc)).save(f"{args.out}_dbg1_evolved.png")
     hc, flat_c = valley_floors(hc, ocean_c, held | (w_bp > 0.9), zones["mtn"], P, dxc,
                                dbg=args.out if args.debug else None)
     flat_c = np.maximum(np.maximum(flat_c, w_bp), w_pass)
     if plat_info:
-        flat_c = np.maximum(flat_c, 0.6 * plat_info["spur"])
+        flat_c = np.maximum(flat_c, 0.8 * plat_info["spur"])
     ocean_c = open_diagonals(ocean_c)
     hc = np.where(ocean_c, np.minimum(hc, -P["ria_min_depth"]), hc)
 
@@ -3061,6 +3099,7 @@ def generate(args, P, theme):
     isl_f = np.zeros((n, n), np.float32)
     hong = np.zeros((n, n), bool)
     karst_xy = None
+    room_h = 0.0
     if P["isl_karst"]:
         zk, karst_xy = karst_bay(ocean, vfoot, sites, shel, PX_FINE, P)
         if zk is not None and zk.max() > 0.5:
@@ -3068,9 +3107,9 @@ def generate(args, P, theme):
             if P["isl_hong"]:
                 dz = ndimage.distance_transform_edt(ocean[::4, ::4]) * PX_FINE * 4
                 sc = np.where(zk[::4, ::4] > 0.6, dz, 0.0)
-                room = float(sc.max()) - 150.0
+                room = room_h = float(sc.max()) - 150.0
                 # (room for the island, its terrace (a site) and a channel)
-                if room > 2.0 * P["isl_hong_r_min"] + 300.0 + P["isl_hong_channel"]:
+                if room > 2.0 * P["isl_hong_r_min"] + 160.0 + P["isl_hong_channel"]:
                     j = int(np.argmax(sc))
                     ky, kx = divmod(j, sc.shape[1])
                     h, hong = hong_island(h, ocean, kx * 4 * PX_FINE, ky * 4 * PX_FINE, _rng(seed, 0x4086), P,
@@ -3087,7 +3126,7 @@ def generate(args, P, theme):
             h = karst_islands(h, isl_f, ocean, PX_FINE, _rng(seed, 0x4A57), P)
             ocean &= h < 0
             log(f"sea karst round ({karst_xy[0] / 1000:.1f}, {karst_xy[1] / 1000:.1f}) km"
-                + (", with a lagoon island" if hong.any() else ""))
+                + (", with a lagoon island" if hong.any() else f", no room for a lagoon island ({room_h:.0f} m)"))
     cays = []
     if P["isl_cays"] > 0:
         h, cays = coral_cays(h, ocean, _rng(seed, 0xCA7), P)
@@ -3108,16 +3147,19 @@ def generate(args, P, theme):
 
     # sand specks (islets lower than 1 m) go under
     h, ocean = _sink_specks(h, ocean)
+    # closed hollows on land (behind fills, between knolls) drain: filled
+    # with a faint slope towards their outlet; the craters stay
+    h = fill_land_pits(h, ocean, pit_keep, P)
     # water joined to the sea only through a diagonal (corner) link: the
-    # game may not see it as sea; it becomes land (a damp hollow)
+    # game may not see it as sea; it becomes land (a damp hollow); so does any pocket left below 0
     lab4, n4 = ndimage.label(h < 0)
     if n4 > 1:
         main4 = lab4 == int(np.argmax(np.bincount(lab4.ravel())[1:])) + 1
         h = np.where((h < 0) & ~main4, 0.3, h)
         ocean = main4
-    # closed hollows on land (behind fills, between knolls) drain: filled
-    # with a faint slope towards their outlet; the craters stay
-    h = fill_land_pits(h, ocean, pit_keep, P)
+    # water at least 0.1 m deep, land at least 0.1 m high: the 16-bit
+    # heightmap cannot turn a near-zero cell to the other side
+    h = np.where(h < 0, np.minimum(h, -0.1), np.maximum(h, 0.1))
 
     # 10. report and export
     rep = ridge_report(h, ocean, zones, P)
@@ -3162,6 +3204,8 @@ def generate(args, P, theme):
                       "sea_level_rise_m": round(rise, 1),
                       "pass_approaches": pass_stats,
                       "pass_crossings": crossings,
+                      "way_round_lowered_xy_m": None if not zones.get("route_lowered") else
+                      [round(zones["route_lowered"][0] - half), round(half - zones["route_lowered"][1])],
                       "island_sites": pad_stats,
                       "plateau_island": plat_stats,
                       "infill_km2": round(infill_km2, 1),
