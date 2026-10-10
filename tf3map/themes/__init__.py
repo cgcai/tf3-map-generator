@@ -31,8 +31,9 @@ class Theme:
 
 # the theme modules import Theme from here, so they come after it
 from . import ria_coast  # noqa: E402
+from . import islands  # noqa: E402
 
-THEMES = {t.name: t for t in (ria_coast.THEME,)}
+THEMES = {t.name: t for t in (ria_coast.THEME, islands.THEME)}
 DEFAULT_THEME = "ria_coast"
 
 
@@ -58,7 +59,11 @@ def describe_themes():
                 f"    {t.summary}",
                 f"    climates: {clim}" + (f"; sea {water * 100:.0f}% of the map" if water is not None else ""),
                 f"    inspiration: {'; '.join(t.inspiration)}"]
-        if t.params:
-            out.append(f"    params: {', '.join(f'{k}={v}' for k, v in t.params.items())}")
+        over = {k: v for k, v in t.params.items() if k in PARAMS}
+        own = len(t.params) - len(over)
+        if over:
+            out.append(f"    overrides: {', '.join(f'{k}={v}' for k, v in over.items())}")
+        if own:
+            out.append(f"    + {own} theme parameters (tf3map/themes/{t.name}.py)")
         out.append("")
     return "\n".join(out).rstrip()
