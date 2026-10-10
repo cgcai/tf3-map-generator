@@ -1630,8 +1630,8 @@ def ridge_open_level(T, R, A, B, crest, beyond=None):
     end)."""
     span = np.ones(A.shape, bool) if beyond is None else ~beyond
     low = T.land & (T.h < min(150.0, 0.4 * crest)) & (T.slope < 0.12)     # lowland on each side, not the crest
-    init = np.where(A & span & low, 0.0, np.inf)
-    tgt = B & span & low
+    init = np.where(A & span & low & (edt(B) > 500), 0.0, np.inf)   # (not the border cells: a real crossing)
+    tgt = B & span & low & (edt(A) > 500)
 
     def reach(ok, grade):
         return bool(np.isfinite(R.run_ok(init, ok, grade)[tgt]).any())
@@ -1855,7 +1855,7 @@ def make_regions(T, R):
             + ("" if road else "; no road (grade <= 10 %) over or round it")
             + f"; open level {level} ({RIDGE_LEVELS[level]}, by our roads at <= 10 % / 18 %"
             + (f"; settings.json: open_level {given}" if given is not None else "")
-            + "".join(f", {key} {val}" for key, val in info.items() if "grade" in key) + ")"
+            + "".join(f", {key} {val}" for key, val in info.items() if "grade" in key or "way_round" in key) + ")"
             + ("; no road over or round it: one street edge crosses it by design (ridge link), supply by ship"
                if level <= 1 else ""))
     if small.any():
@@ -2240,10 +2240,15 @@ def island_sites(T, add, ok_lo, ok_up, outlet):
             add("beach", c, SITES["beach"][2] * min(1.25, (T.A[c] / 3) ** 0.2),
                 f"{T.A[c]:.1f} km^2 valley reaching a bay {bay[c] / 1000:.1f} km deep",
                 pref=np.exp(-T.d_sea / 700), size=SITES["beach"][3] * min(1.2, (T.A[c] / 3) ** 0.15))
-    for c, w in necks(T):                    # tombolos and isthmuses
-        if T.main[c]:
-            add("tombolo", c, SITES["tombolo"][2], f"on a {w:.0f} m wide neck joining two parts of the island",
-                ok=ok_up, pref=np.exp(-dist_to([c], T.h.shape) / 700))
+    for c, w in necks(T, 350.0, 0.25):       # tombolos and isthmuses (an islet tied on counts as a part)
+        if T.main[c]:                        # a town on the neck (or by it), else a village on it
+            note = f"on a {w:.0f} m wide isthmus joining two parts of the island"
+            if not add("tombolo", c, SITES["tombolo"][2], note, ok=ok_up, pref=np.exp(-dist_to([c], T.h.shape) / 500),
+                       r_m=800.0):
+                for check in ("village", "village_r"):
+                    if add("tombolo", c, SITES["tombolo"][2] * 0.5, note, ok=village_mask(T, check == "village_r"),
+                           r_m=500.0, size=0.7, check=check):
+                        break
     if T.volcano.any():                      # villages on the volcano's lower slopes
         d_v = edt(T.volcano)
         for check in ("village", "village_r"):
@@ -2311,8 +2316,8 @@ def pick(score, n, spacing, accept, repel=0.0, tries=400):
 
 TYPE_ORDER = ["estuary", "delta", "mouth", "islands", "basin", "karst", "gateway", "confluence", "valley",
               "bayhead", "cove"]
-TYPE_ORDER_ISL = ["harbour", "beach", "tombolo", "plateau", "islands", "basin", "gateway", "valley", "bayhead",
-                  "volcano", "islet", "cove", "fishing"]
+TYPE_ORDER_ISL = ["harbour", "beach", "plateau", "islands", "basin", "gateway", "valley", "bayhead", "volcano",
+                  "islet", "cove", "tombolo", "fishing"]   # (an isthmus at a tip after the main sites)
 
 
 class TownPicker:
