@@ -2373,9 +2373,9 @@ class TownPicker:
                + mst_split(self.T, [s["ij"] for s in sel], res, edges))
         warn = sum(r["warn"] for r in res)
         sealed = sum(v["level"] <= 1 for v in getattr(self.T, "ridges", {}).values())
-        if sealed or getattr(self.T, "ridges", None):    # ridge links: one per sealed ridge, else avoided
-            bad += max(0, sum(bool(r.get("by_design")) for r in res) - sealed)
-            warn += 3 * sum(bool(r.get("side_link")) and not r.get("by_design") for r in res)
+        if hasattr(self.T, "ridges"):        # (interaction regions) one ridge link per sealed ridge by design;
+            bad += max(0, sum(bool(r.get("by_design")) for r in res) - sealed)   # every other edge the editor
+            bad += sum(bool(r.get("ridge")) and not r.get("by_design") for r in res)   # tries must be buildable
         return (bad, warn), edges, res
 
     def fits(self, s):
@@ -4298,6 +4298,8 @@ def validate(T, towns, industries, res, approach, spawn_ok=False, edges=()):
     for r in res:
         if not r["ok"] and not r.get("sea"):
             errors.append("street MST edge fails: " + "; ".join(r["why"]))
+        elif hasattr(T, "ridges") and r.get("ridge") and not r.get("by_design"):
+            errors.append("street MST edge the editor cannot build: " + "; ".join(r["why"]))
     split = mst_split(T, [t["ij"] for t in towns], res, edges)
     if split:
         errors.append(f"{split} extra part(s) in the street network: a landmass's (or ridge side's) towns are not "
