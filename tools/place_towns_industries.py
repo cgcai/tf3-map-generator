@@ -5,9 +5,12 @@ generated TF3 map, written as a Map Editor "towns_industries" import file
 (the same Lua format as the editor's own export).
 
 Usage
-  python tools/place_towns_industries.py --map out/vl3/s17 [--towns N]
+  python tools/place_towns_industries.py --map out/vl3/s17 [--towns N] [--target N]
          [--industries demand|raw|starter|all | --all-industries] [--seed 1]
-         [--out PREFIX] [--count farm=4 steel_mill=1 ...] [--economy tropic|all] [--debug]
+         [--out PREFIX] [--count farm=4 steel_mill=1 ...] [--economy tropic|all]
+         [--needs balanced|legacy] [--debug]
+         (theme defaults: islands --economy tropic --needs balanced --target 13;
+         ria coast --economy all --needs legacy, no target)
   python tools/place_towns_industries.py --map MAP --check FILE.lua
          (evaluate an existing towns_industries file: street MST, coverage, chains)
 
@@ -376,8 +379,30 @@ TOWN_CARGOS = {
 # Cargo types the editor's economy does not know: the editor runs the climate's
 # economy unless "all industries" was picked, and drops unknown town needs on
 # import ("Couldn't find cargo type for category 'beverages'" in the game log).
-# beverages/books/cement cargo exist only in temperate/dry/subarctic.
-ECONOMY_HIDDEN = {"tropic": {"beverages", "books", "cement"}, "all": set()}
+# tropic.eco.lua removes the cargo categories beverages, books, bricks, cement,
+# clay and paper (they exist only in temperate/dry/subarctic).
+ECONOMY_HIDDEN = {"tropic": {"beverages", "books", "bricks", "cement", "clay", "paper"}, "all": set()}
+# Industries the economy lacks (tropic.eco.lua sets their placementParams to
+# nil: "bricks is an infinite resource machine" in a tropical game); never placed.
+ECONOMY_LACKS = {"tropic": {"brewery", "bricks_works", "cement_plant", "clay_pit", "paper_mill", "printing_press"},
+                 "all": set()}
+# The game's stand-ins (industryPlacementFallbacks: primary -> stand-in), placed
+# only where the primary finds no site (the tropical refinery and glassworks
+# require the oil platform and the sand dredger).
+ECONOMY_FALLBACK = {"tropic": {"oil_platform": "oil_well", "sand_excavator": "sand_pit"}, "all": {}}
+# Raw types whose cargo nothing in the economy consumes (tropic: stone - its
+# only consumer, the cement plant, is gone; a quarry would only serve company
+# explorations): not placed either.
+ECONOMY_IDLE = {"tropic": {"quarry"}, "all": set()}
+# Default --economy per theme (the editor map's economy): the islands theme is
+# played with the climate's own Tropical economy; the ria coast with All industries.
+THEME_ECONOMY = {"islands": "tropic"}
+# Default number of settlements aimed for per theme (--target; --towns stays
+# the cap): (aim, lowest accepted, highest accepted). The islands theme
+# (user, 2026-10-14: "11-14", the pollution balance wants more than the ~10
+# town sites): the best extra logical sites only - coastal fishing, valley-mouth,
+# plain and upland villages - never filler.
+THEME_TARGET = {"islands": (13, 11, 14)}
 
 # South China (eastern Guangdong / southern Fujian) place names; the largest
 # towns take the first MAJOR names, the rest are drawn at random.
@@ -536,6 +561,8 @@ SITES = {
     "volcano": ("volcano-flank village", "F", 3.5, 0.6, 700.0),
     "islet": ("islet fishing village", "f", 3.0, 0.6, 500.0),
     "fishing": ("fishing village", "w", 2.5, 0.6, 500.0),       # ... island too rough for a town
+    "vvillage": ("valley-mouth village", "m", 2.3, 0.65, 0.0),  # extra villages (--target)
+    "pvillage": ("plain village", "p", 2.2, 0.65, 0.0),
     "plateau": ("plateau-top town", "Q", 5.0, 0.8, 1500.0),     # ... to here
     "coast": ("coastal plain", "P", 2.0, 0.9, 0.0),
     "plain": ("plain market town", "L", 1.8, 0.9, 0.0),
@@ -2295,6 +2322,97 @@ def mass_villages(T, sites, add):
                 break
 
 
+EXTRA = dict(q_min=0.35,         # extra villages (--target): lowest site quality (0-1) that is still logical
+             q_good=0.55,        # ... below this (or a rougher footprint) the site is marginal:
+             spacing=1500.0,     # ... >= this from every settlement (Chaoshan: villages 1.5 km apart),
+             marginal=2000.0,    # ... marginal ones >= this
+             grid=1500.0,        # candidates: at most one per type within this
+             spread=(1500.0, 4000.0),   # ranked by the gap they fill: x0.1 at the first distance to the
+                                        # nearest settlement, rising to x1 at the second ...
+             eff_min=0.3)        # ... and taken only from this effective priority (type prio x quality x
+                                 # gap): no packing - a fishing village >= ~1.8 km from the next
+                                 # settlement, an upland village >= ~2.7 km
+
+
+def extra_sites(T):
+    """Candidate extra villages for a settlement target (--target): the
+    best small logical sites, each a 250 m village footprint (TOWN village;
+    the relaxed footprint counts as rougher) on town land, >= 120 m from
+    water. Quality q (0-1) = footprint smoothness x room (flat ground within
+    600 m) x the type's own measure:
+      fishing   coastal fishing village: by the shore (<= 600 m from the
+                sea, <= 40 m up), sheltered coasts (land around) first;
+      vvillage  valley-mouth village: where a valley (>= 0.4 km^2, hills
+                behind) opens onto the coast or a plain - water and a fan;
+      pvillage  plain village: the inner part of a flat patch (< 4 %,
+                >= 0.4 km^2);
+      village   upland village: a valley floor by a stream or a flat shelf
+                in the hills (15-700 m up).
+    Returns site dicts (kind, ij, prio, q, size, check, note)."""
+    V = TOWN["village"]
+    r = V["r_fp"]
+    room = (1 - T.disk("rough4", r)) ** 2 * (0.4 + 0.6 * np.clip(T.disk("flat4", 600) / 0.6, 0, 1))
+    hilly = ndimage.maximum_filter(T.relief, 2 * int(1000 / DX) + 1) >= 100
+    shelter = np.clip(T.disk("land", 1500) / 0.6, 0, 1)
+    # valley mouths: a stream from the hills reaching the sea, or entering a plain
+    seaf, rec = T.sea.ravel(), T.rec
+    out_m = (rec >= 0) & ~seaf
+    out_m[out_m] = seaf[rec[out_m]]
+    out_m = out_m.reshape(T.h.shape) & (T.A >= 0.4)
+    q = ((T.A >= 0.5) & ~T.sea & (T.disk("flat4", 600) >= 0.35)).ravel()
+    md = T.main_donor
+    entry = (q & ~np.where(md >= 0, q[np.maximum(md, 0)], False)).reshape(T.h.shape)
+    am = (out_m | entry) & hilly & (T.up_relief >= 40) & T.main
+    if am.any():
+        dv, ind = ndimage.distance_transform_edt(~am, return_indices=True)
+        a_at = T.A[ind[0], ind[1]]
+        vm = np.clip((a_at / 1.5) ** 0.3, 0, 1) * np.exp(-(dv * DX / 350.0) ** 2)
+    else:
+        a_at, vm = np.zeros(T.h.shape), np.zeros(T.h.shape)
+    # plain patches
+    fl = ndimage.binary_opening(T.land & T.main & (T.slope < 0.04), iterations=2)
+    lab, nl = ndimage.label(fl)
+    area = np.bincount(lab.ravel(), minlength=nl + 1) * DX * DX / 1e6
+    area[0] = 0
+    inner = ndimage.distance_transform_edt(fl) * DX
+    pa = area[lab]
+    pv = np.where((pa >= 0.4) & fl, np.clip((pa / 1.5) ** 0.3, 0, 1) * np.clip(inner / 150.0, 0, 1), 0.0)
+    up = np.where(((T.zone == HILLS) | (T.zone == RANGE)) & (T.h > 15) & (T.h < V["h_max"]),
+                  (0.4 + np.exp(-T.d_chan / 300.0)) / 1.4 * (0.6 + 0.4 * np.clip(T.h / 300.0, 0, 1)), 0.0)
+    types = {"fishing": np.where((T.d_sea <= 600) & (T.h <= 40), (0.5 + 0.5 * shelter)
+                                 * np.exp(-np.maximum(T.d_sea - 150, 0) / 450.0), 0.0),
+             "vvillage": vm, "pvillage": pv, "village": up}
+    out = []
+    for kind, val in types.items():
+        for check in ("village", "village_r"):
+            ok = (village_mask(T, check == "village_r") & T.main & (T.d_water >= TOWN["shore"]) & (T.zone != MESA)
+                  & (val > 0))
+            sc = np.where(ok, room * val * (0.75 if check == "village_r" else 1.0), -np.inf)
+            sc[sc < EXTRA["q_min"]] = -np.inf
+            picks, _ = pick(sc, 60, EXTRA["grid"], lambda i, j: not site_check(T, *T.xy(i, j), "town", check)[1],
+                            tries=150)
+            for c in picks:
+                if any(o["kind"] == kind and cdist(o["ij"], c) < EXTRA["grid"] for o in out):
+                    continue
+                qv = float(sc[c])
+                if kind == "fishing":
+                    note = (f"coastal fishing village, {T.d_sea[c]:.0f} m from the shore, "
+                            f"{T.disk('land', 1500)[c] * 100:.0f}% land within 1.5 km")
+                elif kind == "vvillage":
+                    note = (f"where a {a_at[c]:.1f} km^2 valley opens onto the "
+                            f"{'coast' if T.d_sea[c] <= 800 else 'plain'}")
+                elif kind == "pvillage":
+                    note = f"on a {pa[c]:.1f} km^2 plain patch"
+                else:
+                    note = (f"{'upper valley' if T.d_chan[c] <= 300 else 'hill shelf'}, h {T.h[c]:.0f} m, "
+                            f"{T.d_sea[c] / 1000:.1f} km from the sea")
+                out.append(dict(kind=kind, ij=c, anchor=c, prio=SITES[kind][2] * qv, q=qv, size=SITES[kind][3],
+                                check=check, gapfill=True, extra=True,
+                                note=note + f", quality {qv:.2f}" + (", rougher footprint" if check == "village_r"
+                                                                       else "")))
+    return out
+
+
 def pick(score, n, spacing, accept, repel=0.0, tries=400):
     """Greedy: best cell that passes accept(i, j) (the 4 m check), block
     `spacing` around it (and damp the score within `repel` metres), repeat.
@@ -2531,6 +2649,65 @@ class TownPicker:
                     break
         return new
 
+    def extras(self, cands, target, cap, high=None):
+        """Settlement target: adds the best extra village sites (extra_sites)
+        until target settlements (never past cap). Effective priority = type
+        priority x quality x the gap it fills (EXTRA spread: distance to the
+        nearest settlement), damped per extra of the same type already taken
+        (diversity); each >= EXTRA spacing from every settlement (marginal
+        sites - low quality or a rougher footprint - EXTRA marginal), the
+        street MST still passing. When no single site keeps the MST passing
+        (a new site can pull an edge across a bay or the ridge that a second
+        site, a chain along the coast, would avoid), the best pair of the
+        top sites that passes together is added, if that stays <= high
+        (the highest accepted count). Returns the sites added."""
+        new, T = [], self.T
+        high = min(cap, high or target)
+        for s in cands:
+            s["id"] = len(self.sites)
+            self.sites.append(s)
+
+        def gap(s):
+            return EXTRA["marginal"] if s["q"] < EXTRA["q_good"] or s["check"] != "village" else EXTRA["spacing"]
+
+        def eff(s):
+            dn = min((cdist(s["ij"], t["ij"]) for t in self.chosen), default=9e9)
+            same = sum(t["kind"] == s["kind"] for t in new)
+            a, b = EXTRA["spread"]
+            return s["prio"] * 0.7 ** same * (0.1 + 0.9 * float(np.clip((dn - a) / (b - a), 0.0, 1.0)))
+
+        while len(self.chosen) < min(target, cap):
+            order = sorted((s for s in cands if s not in self.chosen and self.free(s, self.chosen, gap(s))
+                            and eff(s) >= EXTRA["eff_min"]), key=lambda s: -eff(s))
+            got = next((s for s in order if self.fits(s)), None)
+            if got is not None:
+                self.chosen.append(got)
+                new.append(got)
+                continue
+            if len(self.chosen) + 2 > high:
+                break
+            top, pair = order[:16], None
+            pairs = sorted(((a, b) for k, a in enumerate(top) for b in top[k + 1:]
+                            if cdist(a["ij"], b["ij"]) >= max(gap(a), gap(b))), key=lambda p: -eff(p[0]) - eff(p[1]))
+            for a, b in pairs:
+                if self.evaluate(self.chosen + [a, b])[0][0] == 0 and self.landing(a) and self.landing(b):
+                    pair = (a, b)
+                    break
+            if pair is None:
+                for s in order:              # why the sites still free and worth it were not taken
+                    self.skipped.add(s["id"])
+                    sel = self.chosen + [s]
+                    _, edges, res = self.evaluate(sel)
+                    why = [f"{T.xy(*sel[e[0]]['ij'])}-{T.xy(*sel[e[1]]['ij'])} {'; '.join(r['why'])}"
+                           for e, r in zip(edges, res) if (not r["ok"] and not r.get("sea"))
+                           or (r.get("ridge") and not r.get("by_design"))]
+                    log(f"  extra {SITES[s['kind']][0]} at {T.xy(*s['ij'])} not taken: street MST edge "
+                        + (" / ".join(why) if why else "split (a landmass's towns not connected)"))
+                break
+            self.chosen += list(pair)
+            new += list(pair)
+        return new
+
     def report(self, n):
         sk = self.skipped - {s["id"] for s in self.chosen}
         if sk:
@@ -2619,7 +2796,9 @@ def specialise(T, R, towns):
     hilly = (T.zone == HILLS) | (T.zone == RANGE) | (T.zone == MESA)
     isl = T.islands & (R.run(np.where(R.shore & T.islands, 0.0, np.inf), mode="road")[1] <= 3000)
     score = {}
-    for tag in ("quarry", "forest", "oil_well", "clay_pit", "farm", "livestock_farm"):
+    off = getattr(T, "off", set()) | getattr(T, "stand_in", set())   # (types the economy lacks or only stands in)
+    types = [t for t in ("quarry", "forest", "oil_well", "clay_pit", "farm", "livestock_farm") if t not in off]
+    for tag in types:
         spec = INDUSTRIES[tag]
         ok = (np.isfinite(RULES[spec["rule"]](T, spec, 1)) & (T.d_edge >= EDGE_GAP)
               & (np.asarray(zone_weight(T, spec["rule"])) > 0))
@@ -2640,7 +2819,7 @@ def specialise(T, R, towns):
                 f *= 0.35
             score[tag, r["id"]] = f
     home, load = {}, {}
-    for tag in ("quarry", "forest", "oil_well", "clay_pit", "farm", "livestock_farm"):
+    for tag in types:
         cs = [(f * 0.6 ** load.get(rid, 0), rid) for (t, rid), f in score.items() if t == tag]
         if cs:
             home[tag] = max(cs)[1]
@@ -2688,20 +2867,29 @@ def demand_needs(T, towns, rng, economy, home=None):
     return count
 
 
-def reassign_needs(towns, have, economy, supply):
+def reassign_needs(towns, have, economy, supply, balanced=False):
     """Demand mode, after placement: a town need whose producer found no
     site (rough island terrain) goes to the nearest-supplied tier-0 cargo of
     the same category whose producer is placed - the game only gives
-    available cargo (isCargoAvailable) - or is dropped. Returns the counts."""
+    available cargo (isCargoAvailable) - or is dropped. balanced: to the
+    least demanded such cargo (the game's imbalance weight), supply only
+    breaking ties. Returns the counts."""
+    have_n = {}
+    for t in towns:
+        for c in t["needs"].values():
+            have_n[c] = have_n.get(c, 0) + 1
     for t in towns:
         for cat, c in list(t["needs"].items()):
             if TOWN_CARGOS[c][2] in have:
                 continue
             opts = [k for k, (lu, tier, src) in sorted(TOWN_CARGOS.items()) if lu == cat and tier == 0
                     and src in have and k in ECON_REQ[economy] and k not in ECONOMY_HIDDEN[economy]]
-            new = min(opts, key=lambda k: supply(t, TOWN_CARGOS[k][2])) if opts else None
+            new = min(opts, key=lambda k: ((have_n.get(k, 0),) if balanced else ()) + (supply(t, TOWN_CARGOS[k][2]),)
+                      ) if opts else None
             log(f"  {t['name']}: need {c} has no {TOWN_CARGOS[c][2]} on the map -> " + (new or "none"))
+            have_n[c] -= 1
             if new:
+                have_n[new] = have_n.get(new, 0) + 1
                 t["needs"][cat] = new
             else:
                 del t["needs"][cat]
@@ -2777,6 +2965,82 @@ def town_needs(towns, placed_tags, rng, economy, supply=None, spawnable=None, ci
             count[c] = count.get(c, 0) + 1
             t["needs"][cat] = c
     return count
+
+
+def balance_needs(towns, economy, affinity, avail=None):
+    """Start needs as the game gives them: every town exactly one
+    commercial and one industrial need (townLevels2CargoInfos level 0:
+    1 COMMERCIAL + 1 INDUSTRIAL), tier 0, of cargo the economy knows
+    (tropic: fish, meat, vegetables; fuel, planks) and, with avail(cargo),
+    whose producer is on the map or can spawn. The game hands each new need
+    to the cargo the fewest towns demand (town_growth.script.tl: weight =
+    most demanded + 1 - towns demanding it, the biggest wins), so the towns
+    per cargo differ by at most one. Which town takes which cargo is ours:
+    affinity(town, cargo) > 0 (supply near it) is only the tie-breaker - the
+    balanced assignment with the largest summed log affinity
+    (linear_sum_assignment; one slot of each cargo above the even share
+    carries a large penalty, so exactly the remainder is spread). Returns
+    the counts."""
+    from scipy.optimize import linear_sum_assignment
+    hidden, req = ECONOMY_HIDDEN[economy], ECON_REQ[economy]
+    for t in towns:
+        t["needs"] = {}
+    count = {}
+    for cat in ("com", "ind"):
+        opts = [c for c, (k, tier, _) in sorted(TOWN_CARGOS.items()) if k == cat and tier == 0 and c in req
+                and c not in hidden and (avail is None or avail(c))]
+        if not opts or not towns:
+            continue
+        base, extra = divmod(len(towns), len(opts))
+        slots = [(c, 0.0) for c in opts for _ in range(base)] + ([(c, 1e3) for c in opts] if extra else [])
+        aff = np.array([[-math.log(max(float(affinity(t, c)), 1e-6)) for c in opts] for t in towns])
+        cost = np.array([[aff[n, opts.index(c)] + pen for c, pen in slots] for n in range(len(towns))])
+        rows, cols = linear_sum_assignment(cost)
+        for r, k in zip(rows, cols):
+            c = slots[k][0]
+            towns[r]["needs"][cat] = c
+            count[c] = count.get(c, 0) + 1
+    return count
+
+
+def demand_affinity(T, home=None):
+    """Tie-breaker for balance_needs before the industries are placed: how
+    close the terrain allows the chain's raw supply (one of each DEMAND_RAW
+    group within ~5 km; the economy's stand-ins only where nothing else
+    supplies the group); fish for coastal towns and above all for fishing
+    villages and karst-bay towns, vegetables inland; a cargo whose raw input
+    has its home region elsewhere x CROSS_W (shipped / round the ridge)."""
+    dist = raw_potential(T)
+    off = getattr(T, "off", set()) | getattr(T, "stand_in", set())
+
+    def aff(t, c):
+        pot = 1.0
+        for g in DEMAND_RAW[c]:
+            g2 = [r for r in g if r not in off] or list(g)
+            pot = min(pot, max(float(np.exp(-(max(0.0, dist[r][t["ij"]] - 1500.0) / 5000.0) ** 2)) for r in g2))
+        bias = 1.0
+        if c == "fish":
+            bias = (3.0 if t["kind"] in ("islands", "islet", "fishing") else 1.6) if t["coastal"] else 0.5
+        elif c == "vegetables":
+            bias = 0.8 if t["coastal"] else 1.3
+        if home and any(home.get(r) not in (None, int(T.region[t["ij"]])) for g in DEMAND_RAW[c] for r in g):
+            pot, bias = max(pot, 0.8), bias * CROSS_W
+        return 0.05 + pot * bias
+    return aff
+
+
+def supply_affinity(supply):
+    """Tie-breaker for balance_needs after placement: route to the producer
+    (or to its inputs) via supply(town, tag); fish for coastal towns."""
+    def aff(t, c):
+        p = 1.0
+        if c == "fish":
+            p *= 1.6 if t["coastal"] else 0.6
+        elif c == "vegetables":
+            p *= 0.7 if t["coastal"] else 1.4
+        L = supply(t, TOWN_CARGOS[c][2])
+        return p * (0.05 + float(np.exp(-(max(0.0, L - 3000.0) / 3000.0) ** 2)) if np.isfinite(L) else 0.01)
+    return aff
 
 
 # --------------------------------------------------------------------------
@@ -3009,6 +3273,7 @@ class Placer:
         self.home = {}                                 # tag -> home region id (interaction regions)
         self.ship_land = None                          # extra land for ship-served (island) sites
         self.rule_override = {}                        # tag -> terrain rule name instead of its own
+        self.stand_in_ok = False                       # the economy's stand-ins only where the primary failed
         self.set_towns(towns)
 
     def set_towns(self, towns):
@@ -3148,8 +3413,12 @@ class Placer:
 
     def place(self, tag, n, lv_from=0, near=None, quiet=False, site="", lv_to=LEVELS - 1):
         """Place n of tag (greedy per relax level). near = weight array
-        (> 0 where allowed) for targeted placement (regions, dead zones)."""
+        (> 0 where allowed) for targeted placement (regions, dead zones).
+        Types the map's economy lacks (or does not use) are never placed,
+        its stand-ins (oil well, sand pit) only via place_industries' fallback."""
         T, spec = self.T, INDUSTRIES[tag]
+        if tag in getattr(T, "off", ()) or (tag in getattr(T, "stand_in", ()) and not self.stand_in_ok):
+            return 0
         linked = [t for g in spec["needs"] for t in g] + list(spec["near"])
         base = self.town_factor(spec["town"]) * np.clip(1 + 0.25 * smooth_noise(T.h.shape, self.rng, 800), 0.4, 1.6)
         others = [p[:2] for k, v in self.placed.items() if k not in linked for p in v]
@@ -3164,7 +3433,8 @@ class Placer:
             base = base * (0.3 + 0.7 * np.clip(d / 4000.0, 0, 1))
         co = []                              # the other inputs of the processors this one feeds
         for k, sp in INDUSTRIES.items():
-            if (self.counts.get(k, 0) > 0 or self.future) and any(tag in g for g in sp["needs"]):
+            if ((self.counts.get(k, 0) > 0 or self.future and k not in getattr(T, "off", ()))
+                    and any(tag in g for g in sp["needs"])):
                 co += [g for g in sp["needs"] if tag not in g and g not in co]
         zw = zone_weight(T, spec["rule"]) if site != "island" else 1.0
         diag, got = [], 0
@@ -3265,6 +3535,15 @@ def place_industries(T, R, towns, counts, rng, reserved=None, future=False, fixe
             if P.place(tag, 1, near=r["mask"].astype(float), quiet=True, site="island"):    # town-less home: by ship
                 log(f"  {tag}: island site in its home region, {r['name']}, at {T.xy(*P.placed[tag][-1][:2])}")
         P.place(tag, n - len(P.placed[tag]))
+        fb, short = getattr(T, "fallback", {}).get(tag), n - len(P.placed[tag])
+        if fb and short > 0:                 # the game's stand-in where the primary finds no site
+            P.stand_in_ok = True
+            got = P.place(fb, short, quiet=True)
+            P.stand_in_ok = False
+            if got:
+                counts[tag] -= got
+                counts[fb] = counts.get(fb, 0) + got
+                log(f"  {tag}: {got} replaced by {fb} (the economy's placement fallback: no {tag} site)")
     return P
 
 
@@ -3579,10 +3858,14 @@ def islet_sites(T, P, usable, added):
             if n >= ISLET_MAX:
                 return
             land = sorted(usable(ISLET_TYPES + ("farm", "livestock_farm", "clay_pit")), key=lambda t: used.get(t, 0))
-            land += [t for t in ("quarry", "forest", "farm") if t not in land]          # (stable: usable order)
+            off = getattr(T, "off", set()) | getattr(T, "stand_in", set())
+            land += [t for t in ("quarry", "forest", "farm") if t not in land and t not in off]   # (stable order)
             fish = ["fishing_grounds"] if P.placed["fishing_grounds"] and not on else []
+            if off and P.placed["oil_platform"] and not on:      # (an economy without the quarry: water work off it)
+                fish.append("oil_platform")
+            pad = [] if "quarry" in off else [("quarry", "island_pad")]
             got = None
-            for t, rule in [(t, None) for t in land] + [("quarry", "island_pad")] + [(t, None) for t in fish]:
+            for t, rule in [(t, None) for t in land] + pad + [(t, None) for t in fish]:
                 water = INDUSTRIES[t]["water"]
                 if water and islet_served(T, isl, [dict(tag=q, ij=p[:2]) for q, v in P.placed.items() for p in v]):
                     break
@@ -3616,10 +3899,12 @@ def fill_coverage(T, P, towns):
     with a consumer on the map (or, when processors are left to the game, one
     that some processor takes); (4) more in regions still < 80 % served."""
     added = []
-    consumers = {t for k, v in P.placed.items() if v or P.future for g in INDUSTRIES[k]["needs"] for t in g}
+    off = getattr(T, "off", set()) | getattr(T, "stand_in", set())   # (the economy's: none, or stand-ins only)
+    consumers = {t for k, v in P.placed.items() if v or P.future and k not in off
+                 for g in INDUSTRIES[k]["needs"] for t in g}
     town_goods = {"farm", "livestock_farm"}
     allowed = getattr(P, "fill_types", None)       # demand mode: only the needed chains' raw types
-    usable = lambda ts: sorted((t for t in ts if (t in consumers or t in town_goods)
+    usable = lambda ts: sorted((t for t in ts if (t in consumers or t in town_goods) and t not in off
                                 and (allowed is None or t in allowed)), key=lambda t: len(P.placed[t]))
     inds = lambda: industry_list(T, P, np.random.default_rng(0))
     for arch in T.archipelagos:
@@ -3821,11 +4106,13 @@ def region_links(T, links):
     return out
 
 
-def link_regions(T, R, P, towns, industries, economy, supply):
+def link_regions(T, R, P, towns, industries, economy, supply, balanced=False):
     """Every region worth a visit in a chain with another region: a region
     with towns but no cross-region link switches one town need (industrial
     first) to a tier-0 cargo whose every producer lies in other regions,
-    the nearest by route; a region with neither towns nor industries gets
+    the nearest by route (balanced: a town elsewhere with that need takes
+    the old one, so the towns per cargo stay as the game balances them);
+    a region with neither towns nor industries gets
     one raw input of a processor placed elsewhere (an island site when its
     land has no town). Returns True when industries were added."""
     links = chain_links(T, R, towns, industries)
@@ -3853,9 +4140,16 @@ def link_regions(T, R, P, towns, industries, economy, supply):
                             best = (cat, L, t, k)
             if best:
                 cat, L, t, k = best
-                log(f"  {r['name']}: {t['name']} needs {k} instead of {t['needs'].get(cat, '-')} (made in another "
+                old = t["needs"].get(cat)
+                mates = [u for u in towns if balanced and old and u is not t and u["needs"].get(cat) == k
+                         and int(T.region[u["ij"]]) != r["id"]]
+                log(f"  {r['name']}: {t['name']} needs {k} instead of {old or '-'} (made in another "
                     f"region, route {L / 1000:.1f} km)")
                 t["needs"][cat] = k
+                if mates:
+                    u = min(mates, key=lambda u: supply(u, TOWN_CARGOS[old][2]))
+                    u["needs"][cat] = old
+                    log(f"    {u['name']} needs {old} instead of {k} (the towns per cargo stay balanced)")
                 linked.add(r["id"])
             continue
         if any(int(T.region[it["ij"]]) == r["id"] for it in industries):
@@ -4244,8 +4538,22 @@ def can_spawn(tag, have):
     return all(have & set(g) for g in INDUSTRIES[tag]["needs"])
 
 
-def validate(T, towns, industries, res, approach, spawn_ok=False, edges=()):
+def validate(T, towns, industries, res, approach, spawn_ok=False, edges=(), economy="all"):
     rows, errors, warns = [], [], []
+    for it in industries:                    # only industries the editor map's economy has
+        if it["tag"] in ECONOMY_LACKS[economy]:
+            errors.append(f"{it['tag']} ({it['x']}, {it['y']}): not in the {economy} economy")
+        elif it["tag"] in ECONOMY_IDLE[economy]:
+            warns.append(f"{it['tag']} ({it['x']}, {it['y']}): nothing in the {economy} economy takes its cargo")
+    hidden = ECONOMY_HIDDEN[economy]
+    for t in towns:                          # exactly one commercial + one industrial need, cargo it knows
+        nd = t.get("needs", {})
+        if sorted(nd) != ["com", "ind"]:
+            errors.append(f"town {t['name']} starts with {len(nd)} need(s) ({', '.join(nd.values()) or '-'}); "
+                          "the game gives 1 commercial + 1 industrial")
+        for cat, c in nd.items():
+            if c not in TOWN_CARGOS or TOWN_CARGOS[c][0] != cat or c in hidden:
+                errors.append(f"town {t['name']}: {cat} need {c} is not a {cat} cargo of the {economy} economy")
     for t in towns:
         st, bad = site_check(T, t["x"], t["y"], "town", t.get("check", ""))
         rows.append(dict(st, kind="town", level=0))
@@ -4377,16 +4685,28 @@ def nn_stats(towns):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--map", required=True, help="map prefix, e.g. out/test/claude_s19")
-    ap.add_argument("--towns", type=int, help="number of towns (default: the game's default for the map size, "
-                                              "floor(0.4 * floor(0.2 * km^2)): Large 16, Very Large 21)")
+    ap.add_argument("--towns", type=int, help="number of towns, a cap (default: the game's default for the map "
+                                              "size, floor(0.4 * floor(0.2 * km^2)): Large 16, Very Large 21)")
+    ap.add_argument("--target", type=int, help="settlements to aim for (<= --towns): after the town sites, the best "
+                                               "extra logical villages (coastal fishing, valley-mouth, plain, upland) "
+                                               "up to this, never filler (default: islands theme 13, accepting "
+                                               "11-14; other themes none - towns at their sites up to --towns)")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--out", help="output prefix (default: the --map prefix)")
     ap.add_argument("--count", nargs="*", default=[], metavar="TAG=N",
                     help="industry counts, e.g. --count farm=4 iron_ore_mine=1 coal_mine=1 steel_mill=1; "
                          "tags: " + ", ".join(INDUSTRIES))
-    ap.add_argument("--economy", choices=sorted(ECONOMY_HIDDEN), default="all",
-                    help="economy of the editor map: town needs use only cargo it knows (default all: the "
-                         "editor map is created with All industries; 'tropic' drops beverages/books/cement needs)")
+    ap.add_argument("--economy", choices=sorted(ECONOMY_HIDDEN),
+                    help="economy of the editor map: only its industries are placed and town needs use only cargo "
+                         "it knows (default by theme: islands tropic - the climate's own economy, no brewery, "
+                         "brickworks, cement plant, clay pit, paper mill, printing; oil well / sand pit only where "
+                         "no oil platform / sand dredger site exists; no quarry (nothing takes stone) - ria coast "
+                         "all: the editor map is created with All industries)")
+    ap.add_argument("--needs", choices=("balanced", "legacy"),
+                    help="town start needs: balanced (default; as the game hands them out: 1 commercial + 1 "
+                         "industrial tier-0 cargo per town, the towns per cargo differing by at most one, supply "
+                         "near the town only breaking ties) or legacy (the ria-coast default: weighted draw by "
+                         "supply, balance damping)")
     ap.add_argument("--industries", choices=("demand", "raw", "starter", "all"), default="demand",
                     help="which industries to place (default demand: as the game does - the chains of the "
                          "towns' starting needs, in the game's counts, nothing else. raw: the primary "
@@ -4415,6 +4735,22 @@ def main():
     log(f"analysing {args.map}_heightmap.png")
     T = Terrain(args.map)
     R = Router(T)
+    economy = args.economy or THEME_ECONOMY.get(T.theme, "all")
+    T.econ, T.off, T.fallback = economy, ECONOMY_LACKS[economy] | ECONOMY_IDLE[economy], ECONOMY_FALLBACK[economy]
+    T.stand_in = set(T.fallback.values())
+    balanced = (args.needs or ("legacy" if T.theme == "ria_coast" else "balanced")) == "balanced"
+    for k in sorted(T.off):
+        if counts.get(k):
+            log(f"  {k}: not placed - not in the {economy} economy" if k in ECONOMY_LACKS[economy] else
+                f"  {k}: not placed - nothing in the {economy} economy takes its cargo")
+            counts[k] = 0
+    for k, fb in T.fallback.items():         # a stand-in asked for: the primary instead (stand-ins only where it fails)
+        if counts.get(fb):
+            counts[k], counts[fb] = counts[k] + counts[fb], 0
+    if economy != "all":
+        log(f"  economy {economy}" + ("" if args.economy else f" (default of the {T.theme} theme)")
+            + f": no {', '.join(sorted(T.off))}; stand-ins "
+            + ", ".join(f"{b} for {a}" for a, b in T.fallback.items()) + " only where the primary finds no site")
     land_km2 = (~T.wet).sum() * DX * DX / 1e6
     zs = ", ".join(f"{ZONE_NAMES[z]} {(T.zone == z).sum() * DX * DX / 1e6:.0f}" for z in ZONE_NAMES)
     log(f"  {T.n} px = {(T.n - 1) * PX_FINE / 1000:.2f} km, {T.nc} cells @ {DX:.0f} m; land {land_km2:.0f} km^2, "
@@ -4458,8 +4794,12 @@ def main():
         return
 
     n_towns = args.towns if args.towns is not None else int(TOWN["share"] * int(TOWN["density"] * T.km2))
+    tgt = (args.target, args.target, args.target) if args.target is not None else THEME_TARGET.get(T.theme)
+    if tgt:
+        tgt = tuple(min(v, n_towns) for v in tgt)
     log(f"  towns: {n_towns}" + ("" if args.towns is not None else
-                                 f" (game default for {T.km2:.0f} km^2: floor(0.4 * floor(0.2 * km^2)))"))
+                                 f" (game default for {T.km2:.0f} km^2: floor(0.4 * floor(0.2 * km^2)))")
+        + (f" at most; aiming for {tgt[0]} settlements (accepted {tgt[1]}-{tgt[2]})" if tgt else ""))
     reserved = reserve_plateaus(T, counts, rng) if mode != "demand" else {}
     sites = find_sites(T, R, rng)
     kinds = {}
@@ -4468,20 +4808,42 @@ def main():
     log("  candidate town sites: " + ", ".join(f"{SITES[k][0]} {v}" for k, v in kinds.items())
         + f"; passes {len(getattr(T, 'passes', []))}  [{time.time() - T0:.1f} s]")
     picker = TownPicker(T, R, sites, [p[:2] for v in reserved.values() for p in v])
-    picker.choose(n_towns)
+    picker.choose(tgt[0] if tgt else n_towns)
     n_geo = len(picker.chosen)
-    picker.gap_fill(n_towns, (), 1300.0)
+    if tgt:                              # the best extra logical villages up to the target, no filler
+        cands = extra_sites(T)
+        kinds = {}
+        for s_ in cands:
+            kinds[s_["kind"]] = kinds.get(s_["kind"], 0) + 1
+        log("  extra village candidates (quality >= "
+            f"{EXTRA['q_min']}): " + (", ".join(f"{SITES[k][0]} {v}" for k, v in kinds.items()) or "none"))
+        for s_ in picker.extras(cands, tgt[0], n_towns, tgt[2]):
+            log(f"  + {SITES[s_['kind']][0]}: {s_['note']}")
+        if len(picker.chosen) < tgt[1]:
+            left = {}
+            for s_ in cands:
+                if s_ not in picker.chosen:
+                    left[s_["kind"]] = left.get(s_["kind"], 0) + 1
+            log(f"  towns: only {len(picker.chosen)} settlements (target {tgt[0]}, accepted {tgt[1]}-{tgt[2]}): "
+                f"the logical sites ran out - town sites {n_geo}; extra village candidates left unused (spacing "
+                "or a failing street edge): " + (", ".join(f"{SITES[k][0]} {v}" for k, v in left.items()) or "none"))
+    else:
+        picker.gap_fill(n_towns, (), 1300.0)
     label_island_towns(T, picker.chosen)
     for g in T.keep_masses({int(T.mass_lab[s["ij"]]) for s in picker.chosen}):
         log(f"  {g['kind']} landmass {g['km2']:.1f} km^2 got no town: island land (ship-served sites)")
     towns, names = make_towns(T, picker.chosen, rng)
     log(f"towns: {n_geo} at geographic sites + {len(towns) - n_geo} "
-        + ("upland villages (valley heads, shelves; >= 2.5 km from towns)" if T.theme == "islands"
-           else "small towns on land still free (gap fill)") + f"; {nn_stats(towns)}  [{time.time() - T0:.1f} s]")
+        + ("extra villages (target)" if tgt else "upland villages (valley heads, shelves; >= 2.5 km from towns)"
+           if T.theme == "islands" else "small towns on land still free (gap fill)")
+        + f"; {nn_stats(towns)}  [{time.time() - T0:.1f} s]")
     home = specialise(T, R, towns) if interact else None
     if mode == "demand":
-        need_count = demand_needs(T, towns, rng, args.economy, home)
-        counts, chains = demand_counts(need_count, args.economy)
+        need_count = (balance_needs(towns, economy, demand_affinity(T, home)) if balanced
+                      else demand_needs(T, towns, rng, economy, home))
+        counts, chains = demand_counts(need_count, economy)
+        for k in T.off:
+            counts[k] = 0
         for k in args.count:
             counts[k.split("=")[0]] = int(k.split("=")[1])
         log_demand(need_count, chains, counts)
@@ -4516,13 +4878,18 @@ def main():
             return supply(t, tag)
         return max((supply(t, k) for g in INDUSTRIES[tag]["needs"] for k in g if k in have),  # inputs of a future
                    default=float("inf"))                                                    # plant
-    if mode != "demand":
-        need_count = town_needs(towns, have, rng, args.economy, supply_or_inputs,
+    if mode != "demand" and balanced:
+        spawnable = None if mode == "all" else (lambda tag: can_spawn(tag, have))
+        need_count = balance_needs(towns, economy, supply_affinity(supply_or_inputs),
+                                   lambda c: TOWN_CARGOS[c][2] in have or (spawnable is not None
+                                                                            and spawnable(TOWN_CARGOS[c][2])))
+    elif mode != "demand":
+        need_count = town_needs(towns, have, rng, economy, supply_or_inputs,
                                 None if mode == "all" else (lambda tag: can_spawn(tag, have)), mode == "all")
     else:
-        need_count = reassign_needs(towns, have, args.economy, supply)
+        need_count = reassign_needs(towns, have, economy, supply, balanced)
     if interact:                         # every region in a chain with another one
-        if link_regions(T, R, P, towns, industries, args.economy, supply):
+        if link_regions(T, R, P, towns, industries, economy, supply, balanced):
             industries = industry_list(T, P, rng)
             cov = coverage(T, towns, industries)
         need_count = {}
@@ -4531,7 +4898,8 @@ def main():
                 need_count[c] = need_count.get(c, 0) + 1
     waiting = sorted({TOWN_CARGOS[c][2] for t in towns for c in t["needs"].values() if TOWN_CARGOS[c][2] not in have})
     log("town needs at the start (game: 1 commercial + 1 industrial each, tier 0"
-        + (", tier 1 allowed for cities" if mode == "all" else "") + "): "
+        + (", balanced across the towns" if balanced else ", tier 1 allowed for cities" if mode == "all" else "")
+        + "): "
         + ", ".join(f"{c} x{n}" for c, n in sorted(need_count.items()))
         + (f"; these wait for the game to spawn the plant: {', '.join(waiting)}" if waiting else ""))
 
@@ -4567,7 +4935,7 @@ def main():
     render(T, towns, industries, png, title, edges, res, links, cov, sites if args.debug else (), cross=cross)
 
     rows, errors, warns = validate(T, towns, industries, res, P.approach, spawn_ok=mode not in ("all", "demand"),
-                                   edges=edges)
+                                   edges=edges, economy=economy)
     summary(rows, towns, industries)
     n_want = sum(v for v in counts.values())
     log(f"\nplaced {len(towns)}/{n_towns} towns, {len(industries)} industries ({n_want} wanted + "
