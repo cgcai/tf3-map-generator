@@ -403,6 +403,12 @@ THEME_ECONOMY = {"islands": "tropic"}
 # town sites): the best extra logical sites only - coastal fishing, valley-mouth,
 # plain and upland villages - never filler.
 THEME_TARGET = {"islands": (13, 11, 14)}
+# Spacing between settlement centres per theme (m): town sites (ideal, when
+# short of sites) and extra villages (good, marginal sites). Islands (user,
+# 2026-10-14: "even 15 is way too dense", the north tip crowded at ~1.9 km):
+# towns 2.5 km (2 km when short of sites), extra villages >= 2.5 km from every
+# settlement (3 km when marginal); other themes TOWN spacing / EXTRA.
+THEME_SPACING = {"islands": dict(town=(2500.0, 2000.0), extra=(2500.0, 3000.0))}
 
 # South China (eastern Guangdong / southern Fujian) place names; the largest
 # towns take the first MAJOR names, the rest are drawn at random.
@@ -455,7 +461,10 @@ ROUTE = dict(grade=0.10,       # max road grade on the 16 m grid
              low_pen=400.0,    # ... cost this much extra (ramps: "Too Much Incline")
              water_run=150.0,  # more water than this on the straight town-town line ...
              detour=1.25,      # ... and the road must stay within this x straight (+ 200 m)
-             water_max=350.0,  # never more water than this on the line (game log: 344 m connected)
+             water_max=350.0,  # never more water than this on the line (game log: 344 m connected) ...
+             round_max=650.0,  # ... islands theme: up to this much when a land route round the water (no
+             round_ratio=2.0,  # bridge) is <= round_ratio x straight - unverified in the editor (user's
+                               # test, 2026-10-14: a village across Tulang Naga's NE inlet)
              ratio=1.6,        # route length <= ratio * straight + slack
              slack=1000.0,
              landing=600.0)    # ship -> land transfer for water industries in chain routes
@@ -1406,6 +1415,14 @@ class Router:
             init[i, j] = 0.0
         return init
 
+    def land_route(self, a, b):
+        """Length (m) of the road route between cells a and b with no bridge at all."""
+        self.calls += 1
+        init = self.init_at([a], 48.0)
+        return float(_dijkstra(self.h, self.ok, self.T.wet, self.one, init, np.zeros(init.shape), DX, ROUTE["grade"],
+                               ROUTE["kg"], 0.0, ROUTE["bridge_cost"], ROUTE["low_bank"], ROUTE["low_pen"],
+                               b[0] * self.T.nc + b[1], 1.0)[1][b])
+
     def route(self, a, b):
         """Road route between cells a and b: length, bridges, path."""
         init = self.init_at([a], 48.0)
@@ -1530,24 +1547,36 @@ def edge_check(T, R, a, b):
     water_run m of water, the route must stay near the line (<= detour x
     straight + 200 m: a short bridge close by). Calibrated on the game log:
     Lufeng-Nan'an (344 m of water on the line, road x0.98) connected,
-    Sanrao-Nan'an (296 m, road x2.2 around the bay) did not."""
+    Sanrao-Nan'an (296 m, road x2.2 around the bay) did not. Islands theme
+    only: water on the line that would fail (> water_run with a detour, or
+    > water_max) up to round_max m passes when a land route round it with
+    no bridge is <= round_ratio x straight ("round": unverified in the
+    editor, logged for the user to check)."""
     D = cdist(a, b)
     water, low = T.water_run(a, b)
     r = R.route(a, b)
     L = r["length"]
     why = []
+    wet_fail = water > ROUTE["water_max"] or (water > ROUTE["water_run"] and L > ROUTE["detour"] * D + 200)
+    rnd = (T.theme == "islands" and wet_fail and water <= ROUTE["round_max"] and np.isfinite(L)
+           and R.land_route(a, b) <= ROUTE["round_ratio"] * D)
     if not np.isfinite(L):
         why.append("no road route (grade <= 10 %, bridges <= 150 m)")
     elif L > ROUTE["ratio"] * D + ROUTE["slack"]:
         why.append(f"route {L / 1000:.1f} km > {ROUTE['ratio']} x straight + {ROUTE['slack'] / 1000:.0f} km")
+    elif rnd:
+        pass
     elif water > ROUTE["water_max"]:
         why.append(f"{water:.0f} m of water on the straight line")
     elif water > ROUTE["water_run"] and L > ROUTE["detour"] * D + 200:
         why.append(f"{water:.0f} m of water on the straight line and the road detours x{L / D:.2f}")
     ok = not why
     warn = (low and water >= 60) or r["low_bridge"] or water > ROUTE["water_run"]
-    return dict(D=D, water=water, low=low, L=L, ratio=L / max(D, 1.0), ok=ok, warn=warn, why=why,
-                path=r["path"], bridge=r["bridge"], low_bridge=r["low_bridge"])
+    out = dict(D=D, water=water, low=low, L=L, ratio=L / max(D, 1.0), ok=ok, warn=warn, why=why,
+               path=r["path"], bridge=r["bridge"], low_bridge=r["low_bridge"])
+    if rnd and ok:
+        out["round"] = True
+    return out
 
 
 def units(T):
@@ -2334,9 +2363,10 @@ EXTRA = dict(q_min=0.35,         # extra villages (--target): lowest site qualit
                                  # settlement, an upland village >= ~2.7 km
 
 
-def extra_sites(T):
+def extra_sites(T, avoid=(), gap=0.0):
     """Candidate extra villages for a settlement target (--target): the
-    best small logical sites, each a 250 m village footprint (TOWN village;
+    best small logical sites, >= gap from the settlements avoid (cells),
+    each a 250 m village footprint (TOWN village;
     the relaxed footprint counts as rougher) on town land, >= 120 m from
     water. Quality q (0-1) = footprint smoothness x room (flat ground within
     600 m) x the type's own measure:
@@ -2383,12 +2413,15 @@ def extra_sites(T):
                                  * np.exp(-np.maximum(T.d_sea - 150, 0) / 450.0), 0.0),
              "vvillage": vm, "pvillage": pv, "village": up}
     out = []
+    d_avoid = dist_to(list(avoid), T.h.shape) if len(avoid) else None
     for kind, val in types.items():
         for check in ("village", "village_r"):
             ok = (village_mask(T, check == "village_r") & T.main & (T.d_water >= TOWN["shore"]) & (T.zone != MESA)
                   & (val > 0))
             sc = np.where(ok, room * val * (0.75 if check == "village_r" else 1.0), -np.inf)
             sc[sc < EXTRA["q_min"]] = -np.inf
+            if len(avoid):
+                sc[d_avoid < gap] = -np.inf
             picks, _ = pick(sc, 60, EXTRA["grid"], lambda i, j: not site_check(T, *T.xy(i, j), "town", check)[1],
                             tries=150)
             for c in picks:
@@ -2528,7 +2561,7 @@ class TownPicker:
         return min(ok, key=lambda o: (o[0], o[1]))[2] if ok else None
 
     def choose(self, n):
-        for sp in (TOWN["spacing"], TOWN["min_spacing"]):
+        for sp in THEME_SPACING.get(self.T.theme, {}).get("town", (TOWN["spacing"], TOWN["min_spacing"])):
             if len(self.chosen) >= n:
                 break
             if self.chosen:
@@ -2667,8 +2700,10 @@ class TownPicker:
             s["id"] = len(self.sites)
             self.sites.append(s)
 
+        good, marginal = THEME_SPACING.get(T.theme, {}).get("extra", (EXTRA["spacing"], EXTRA["marginal"]))
+
         def gap(s):
-            return EXTRA["marginal"] if s["q"] < EXTRA["q_good"] or s["check"] != "village" else EXTRA["spacing"]
+            return marginal if s["q"] < EXTRA["q_good"] or s["check"] != "village" else good
 
         def eff(s):
             dn = min((cdist(s["ij"], t["ij"]) for t in self.chosen), default=9e9)
@@ -4206,7 +4241,9 @@ def log_mst(towns, edges, res):
     road = [(e, r) for e, r in zip(edges, res) if not r.get("sea")]
     for (a, b), r in road:
         st = "ok" if r["ok"] else "FAIL: " + "; ".join(r["why"])
-        if r["ok"] and r["warn"]:
+        if r["ok"] and r.get("round"):
+            st += " (water on the line, land route round it (unverified in the editor))"
+        elif r["ok"] and r["warn"]:
             st += (" (water on the line, bridged close by)" if r["water"] > ROUTE["water_run"]
                    else " (low banks < 2 m at a crossing)")
         log(f"  {towns[a]['name']:>{w}} - {towns[b]['name']:<{w}} {r['D'] / 1000:5.2f} km, water run "
@@ -4811,7 +4848,8 @@ def main():
     picker.choose(tgt[0] if tgt else n_towns)
     n_geo = len(picker.chosen)
     if tgt:                              # the best extra logical villages up to the target, no filler
-        cands = extra_sites(T)
+        cands = extra_sites(T, [s_["ij"] for s_ in picker.chosen],
+                            THEME_SPACING.get(T.theme, {}).get("extra", (EXTRA["spacing"],))[0])
         kinds = {}
         for s_ in cands:
             kinds[s_["kind"]] = kinds.get(s_["kind"], 0) + 1
