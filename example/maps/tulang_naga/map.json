@@ -8,7 +8,7 @@
   "game": {
     "title": "Transport Fever 3",
     "climate": "Tropical",
-    "economy": "All industries",
+    "economy": "Tropical",
     "map_size": "Very Large 1:1",
     "size_px": 4097,
     "side_km": 16.384,
@@ -20,7 +20,7 @@
     "town_name_list": "Asia (suggested)"
   },
   "generator": {
-    "commit": "76de8e96bc51b2038cf5b65862123d115670044c",
+    "commit": "bbdb950569b54c60513166cd7e0c3b9a1bc6f9fa",
     "dirty": false,
     "backend": "GPU",
     "environment": {
@@ -67,12 +67,12 @@
     ]
   },
   "placement": {
-    "towns": 10,
+    "towns": 11,
     "towns_cap": 20,
-    "industries": 23,
-    "street_mst": "7/7 edges buildable + 2 sea links (ships)",
-    "industry_set": "farm 2, livestock_farm 1, quarry 1, oil_well 1, forest 1, clay_pit 1, fishing_grounds 2, oil_platform 1, saw_mill 1, oil_refinery 1, bricks_works 1, cement_plant 1",
-    "town_needs": "bricks x3, cement x2, fish x5, fuel x3, meat x3, planks x2, vegetables x2"
+    "industries": 21,
+    "street_mst": "8/8 edges buildable + 2 sea links (ships)",
+    "industry_set": "farm 3, livestock_farm 1, forest 1, fishing_grounds 2, oil_platform 3, saw_mill 1, oil_refinery 1",
+    "town_needs": "fish x4, fuel x5, meat x4, planks x6, vegetables x3"
   },
   "files": {
     "tulang_naga_heightmap.png": {
@@ -101,8 +101,8 @@
       "what": "volcano layer mask (empty): Biomes tab"
     },
     "tulang_naga_towns_industries.lua": {
-      "sha256": "dd16155c92b55e3bca21fb836187fe406055ba0e46a47a26353fd0cdd08da691",
-      "bytes": 7527,
+      "sha256": "aca7ecc383d8286e31ef2acec16ee4e0a34ab41e8dfbf215580c96cf9051d9a4",
+      "bytes": 7361,
       "what": "towns and starting industries: Towns & Industries import"
     },
     "tulang_naga_settings.json": {
@@ -111,5 +111,5 @@
       "what": "import settings and terrain statistics from the generator"
     }
   },
-  "created": "2026-10-10"
+  "created": "2026-10-14"
 }

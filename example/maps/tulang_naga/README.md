@@ -6,18 +6,18 @@ Dragon's Spine: a South-East Asian main island split by one long diagonal ridge,
 
 | | |
 |---|---|
-| Game | Transport Fever 3, **Tropical**, **Very Large 1:1** (16.384 km), economy **All industries** |
+| Game | Transport Fever 3, **Tropical**, **Very Large 1:1** (16.384 km), economy **Tropical** |
 | Theme | South-East Asian islands (`islands`), climate `tropical` |
 | Seed | **3** (generator), placement seed 1 |
 | Heights | -70.7 to 664.3 m; land median 66.7 m |
 | Land slope | < 3 %: 26 %, > 40 %: 48 % |
-| Towns | 10 (cap 20); street connections: 7/7 edges buildable + 2 sea links (ships) |
-| Industries | 23 from the towns' starting needs (demand) |
+| Towns | 11 (cap 20); street connections: 8/8 edges buildable + 2 sea links (ships) |
+| Industries | 21 from the towns' starting needs (demand) |
 
 ## Import
 
 1. Copy `tulang_naga_heightmap.png` to your userdata `heightmaps` folder, the biome image and the 3 layer masks to `biomes`, and the `.lua` to `towns_industries` (`...\Steam\userdata\<id>\3493540\local\`).
-2. Map Editor: create a **Tropical** editor map (the climate cannot be changed later), **Very Large 1:1**, economy **All industries**, name list **Asia** (the game names industries after a random town of the list).
+2. Map Editor: create a **Tropical** editor map (the climate cannot be changed later), **Very Large 1:1**, economy **Tropical**, name list **Asia** (the game names industries after a random town of the list).
 3. Terrain: import `tulang_naga_heightmap` with Minimum Height **-80.0**, Maximum Height **670.0**, Water Level **0**.
 4. Biomes tab: `tulang_naga_biomes` as the biome image; `tulang_naga_islands`, `tulang_naga_mountains`, `tulang_naga_volcano` as the layers.
 5. Towns & Industries: import `tulang_naga_towns_industries`. Then Main Street Connections, Generate, and save the map.
@@ -31,7 +31,7 @@ Nothing here is hand-edited; the files are the output of:
 .venv\Scripts\python.exe tools/place_towns_industries.py --map out/package/tulang_naga/map --towns 20 --industries demand --seed 1
 ```
 
-at commit `76de8e96bc` with the GPU backend (`python tools/package_map.py --verify example/maps/tulang_naga` checks the hashes in `map.json`). The GPU and CPU backends differ by under 0.1 m at a few pixels.
+at commit `bbdb950569` with the GPU backend (`python tools/package_map.py --verify example/maps/tulang_naga` checks the hashes in `map.json`). The GPU and CPU backends differ by under 0.1 m at a few pixels.
 
 ## Files
 
