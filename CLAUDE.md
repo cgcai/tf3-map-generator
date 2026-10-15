@@ -174,7 +174,7 @@ below hold for every theme.
   with `heightmaps\`, `biomes\`, `towns_industries\` (imports and game
   exports), `save_maps\` (editor maps), `crash_dump\stdout.txt` (game log).
   Copy test sets there only after the user approves, with `claude` in every
-  file name (current sets: `claude_isl_s3_*` and `claude_isl_s11_*`, islands v62, generator 33bce36 + placement e946c20; all older sets removed 2026-10-10).
+  file name (current sets: `claude_isl_s3_*` = example/maps/tulang_naga at a831ddc (tropical economy, 2026-10-14) and `claude_isl_s11_*`, islands v62, generator 33bce36 + placement e946c20; all older sets removed 2026-10-10).
   Verify copies by hash. Deleting there also needs approval; PowerShell's
   Remove-Item is blocked under `Program Files`, Git Bash `rm` works.
 - **Wiki**: `https://wiki.transportfever3.com/doku.php?id=<page>` (pages
