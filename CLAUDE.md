@@ -141,6 +141,19 @@ below hold for every theme.
   **20 towns is a ceiling, not a target** (user, 2026-10-10): towns only
   at logical sites with Chaoshan spacing, best first, stop when no good
   site is left; no gap-fill towns. Coverage comes from industries.
+  **Target 11-14 settlements** on a Very Large islands map (user,
+  2026-10-14, Tulang Naga: 10 was too few for the game's balance, 15 too
+  dense). The game's own default is 21 for Very Large (0.4 x 0.2 towns
+  per km^2 of the whole map, sea included), and industries are also set
+  per km^2 of map, so few towns concentrate industries and pollution.
+- **Tropical economy** (user, 2026-10-14): island maps use the climate's
+  own economy (`tropic.eco`): no brickworks, clay pit, cement plant,
+  brewery, paper mill or printing press (bricks ran as an "infinite
+  resource machine"); oil from oil platforms (oil well only as the game's
+  fallback); create the editor map with the Tropical economy. Every town
+  starts with exactly 2 needs, 1 commercial (fish, meat, vegetables) and
+  1 industrial (fuel, planks), balanced across towns as the game does;
+  unknown cargos are dropped on import, leaving a town with 1 need.
 - Industry names: the Lua has no name field (the editor's record has none;
   the game names industries from the map's name list).
 

@@ -40,6 +40,11 @@ from tf3map.themes import DEFAULT_THEME, get_theme  # noqa: E402
 # random towns of that list): the towns we import follow the theme
 GAME_NAMES = {"ria_coast": "China"}
 GAME_NAMES_DEFAULT = "Asia"             # the tropical climate's default list
+# the economy to pick for the editor map: the placement tool's industries and
+# town needs follow it (islands: the climate's own economy, as the game would;
+# ria_coast: all industries, the user's choice for that map)
+GAME_ECONOMY = {"ria_coast": "All industries"}
+GAME_ECONOMY_DEFAULT = "Tropical"
 
 PY = sys.executable
 Image.MAX_IMAGE_PIXELS = None
@@ -164,7 +169,7 @@ def package(a):
         seed=a.seed,
         theme=theme.name,
         climate=climate.name,
-        game=dict(title="Transport Fever 3", climate=climate.title, economy="All industries",
+        game=dict(title="Transport Fever 3", climate=climate.title, economy=GAME_ECONOMY.get(theme.name, GAME_ECONOMY_DEFAULT),
                   map_size=f"{'Very Large' if n == 4097 else 'Large' if n == 3585 else n} 1:1",
                   size_px=n, side_km=round((n - 1) * 4 / 1000, 3),
                   import_settings=st["import_settings"], town_name_list=GAME_NAMES.get(theme.name, GAME_NAMES_DEFAULT) + " (suggested)"),
