@@ -20,7 +20,7 @@
     "town_name_list": "Asia (suggested)"
   },
   "generator": {
-    "commit": "bbdb950569b54c60513166cd7e0c3b9a1bc6f9fa",
+    "commit": "5257c793faab5c2e9e0a047818414f3c3224823b",
     "dirty": false,
     "backend": "GPU",
     "environment": {
@@ -33,12 +33,13 @@
     },
     "commands": [
       ".venv\\Scripts\\python.exe tf3_terrain.py --theme islands --climate tropical --seed 3 --size 4097 --out out/package/tulang_naga/map",
-      ".venv\\Scripts\\python.exe tools/place_towns_industries.py --map out/package/tulang_naga/map --towns 20 --industries demand --seed 1"
+      ".venv\\Scripts\\python.exe tools/place_towns_industries.py --map out/package/tulang_naga/map --towns 20 --industries demand --seed 1 --grade"
     ],
     "params_overridden": {},
     "placement_seed": 1,
     "industries_mode": "demand",
-    "towns_cap": 20
+    "towns_cap": 20,
+    "grade": true
   },
   "hand_edited": false,
   "terrain": {
@@ -69,15 +70,15 @@
   "placement": {
     "towns": 11,
     "towns_cap": 20,
-    "industries": 21,
+    "industries": 22,
     "street_mst": "8/8 edges buildable + 2 sea links (ships)",
     "industry_set": "farm 3, livestock_farm 1, forest 1, fishing_grounds 2, oil_platform 3, saw_mill 1, oil_refinery 1",
     "town_needs": "fish x4, fuel x5, meat x4, planks x6, vegetables x3"
   },
   "files": {
     "tulang_naga_heightmap.png": {
-      "sha256": "4f740a9e09e8d62cb5f93fd5bc2e9fb0d05155513ee95c6a107eec2b9a1eb904",
-      "bytes": 11465368,
+      "sha256": "48c547741f1e6cf5497163ad1cb0448138d929d6815e62eb17d1c0eb3bee81b9",
+      "bytes": 11459750,
       "what": "16-bit heightmap: Map Editor > Terrain > import heightmap"
     },
     "tulang_naga_biomes.png": {
@@ -101,15 +102,15 @@
       "what": "volcano layer mask (empty): Biomes tab"
     },
     "tulang_naga_towns_industries.lua": {
-      "sha256": "aca7ecc383d8286e31ef2acec16ee4e0a34ab41e8dfbf215580c96cf9051d9a4",
-      "bytes": 7361,
+      "sha256": "c35b9674151de050e46b2b2e8d41639f071dc831ceb0563349dbeb8a9a1a593f",
+      "bytes": 7657,
       "what": "towns and starting industries: Towns & Industries import"
     },
     "tulang_naga_settings.json": {
-      "sha256": "0103ee23e3127825c507fdeacd8cc9c1dd9595c2ce1f1954170c6585bbbf54ac",
-      "bytes": 4154,
+      "sha256": "527a5bcf0a8ba8af4c6dfde3620a7a31bd2b19f9d0d29a3305b415a6ba51d286",
+      "bytes": 4175,
       "what": "import settings and terrain statistics from the generator"
     }
   },
-  "created": "2026-10-14"
+  "created": "2026-12-30"
 }

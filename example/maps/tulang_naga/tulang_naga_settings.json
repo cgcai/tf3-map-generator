@@ -5,6 +5,7 @@
   "seed": 3,
   "theme": "islands",
   "climate": "tropical",
+  "backend": "GPU",
   "import_settings": {
     "Minimum Height": -80.0,
     "Maximum Height": 670.0,

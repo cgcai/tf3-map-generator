@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import io
+import json
 import subprocess
 import sys
 import tempfile
@@ -156,11 +157,13 @@ class TestPlacementSubpackage(unittest.TestCase):
         self.assertAlmostEqual(i2[0]["angle"], 0.5, places=5)
 
     def test_read_lua_reads_committed_example(self) -> None:
-        lua = ROOT / "example" / "maps" / "tulang_naga" / "tulang_naga_towns_industries.lua"
+        dest = ROOT / "example" / "maps" / "tulang_naga"
+        meta = json.loads((dest / "map.json").read_text(encoding="utf-8"))
+        lua = dest / "tulang_naga_towns_industries.lua"
         fake_terrain = SimpleNamespace(cell=lambda x, y: (0, 0))
         towns, inds = place_lua.read_lua(fake_terrain, str(lua))  # type: ignore[arg-type]
-        self.assertEqual(len(towns), 11)
-        self.assertEqual(len(inds), 21)
+        self.assertEqual(len(towns), meta["placement"]["towns"])
+        self.assertEqual(len(inds), meta["placement"]["industries"])
 
     def test_cli_count_override_parsing(self) -> None:
         self.assertEqual(place_cli._parse_count_overrides(["farm=3", "forest=2"]), {"farm": 3, "forest": 2})

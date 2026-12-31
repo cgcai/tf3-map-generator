@@ -2,7 +2,7 @@ function data()
 return { 
 		industries = {
 			{ 
-				angle = -0.99319,
+				angle = 2.43033,
 				fileName = "::/industries/farm/farm.con",
 				onWater = false,
 				position = { 
@@ -12,57 +12,47 @@ return {
 				tag = "farm",
 			},
 			{ 
-				angle = -1.26326,
+				angle = 1.9055,
 				fileName = "::/industries/farm/farm.con",
 				onWater = false,
 				position = { 
-					x = 3840,
-					y = 6576,
+					x = 3776,
+					y = 6608,
 				},
 				tag = "farm",
 			},
 			{ 
-				angle = 0.22056,
+				angle = 1.01463,
 				fileName = "::/industries/farm/farm.con",
 				onWater = false,
 				position = { 
-					x = -144,
-					y = 2448,
+					x = -160,
+					y = 2432,
 				},
 				tag = "farm",
 			},
 			{ 
-				angle = 0.540517,
+				angle = -2.5968,
 				fileName = "::/industries/livestock_farm/livestock_farm.con",
 				onWater = false,
 				position = { 
-					x = 2192,
-					y = 6256,
+					x = 1968,
+					y = 5264,
 				},
 				tag = "livestock_farm",
 			},
 			{ 
-				angle = 0.78506,
+				angle = 2.79253,
 				fileName = "::/industries/livestock_farm/livestock_farm.con",
 				onWater = false,
 				position = { 
-					x = -720,
-					y = 6496,
+					x = -4912,
+					y = 3616,
 				},
 				tag = "livestock_farm",
 			},
 			{ 
-				angle = -0.749678,
-				fileName = "::/industries/livestock_farm/livestock_farm.con",
-				onWater = false,
-				position = { 
-					x = 5472,
-					y = 6800,
-				},
-				tag = "livestock_farm",
-			},
-			{ 
-				angle = -0.384985,
+				angle = 2.27456,
 				fileName = "::/industries/forest/forest.con",
 				onWater = false,
 				position = { 
@@ -72,47 +62,27 @@ return {
 				tag = "forest",
 			},
 			{ 
-				angle = 0.880732,
+				angle = 0.523599,
 				fileName = "::/industries/forest/forest.con",
 				onWater = false,
 				position = { 
-					x = -5200,
-					y = -32,
+					x = 1776,
+					y = -3312,
 				},
 				tag = "forest",
 			},
 			{ 
-				angle = 0.0530508,
+				angle = 2.61799,
 				fileName = "::/industries/forest/forest.con",
 				onWater = false,
 				position = { 
-					x = 3184,
-					y = -6336,
+					x = -3200,
+					y = -3760,
 				},
 				tag = "forest",
 			},
 			{ 
-				angle = 1.12155,
-				fileName = "::/industries/forest/forest.con",
-				onWater = false,
-				position = { 
-					x = -2176,
-					y = -6240,
-				},
-				tag = "forest",
-			},
-			{ 
-				angle = 0.925452,
-				fileName = "::/industries/forest/forest.con",
-				onWater = false,
-				position = { 
-					x = -1040,
-					y = -2144,
-				},
-				tag = "forest",
-			},
-			{ 
-				angle = -1.13982,
+				angle = -0.610865,
 				fileName = "::/industries/forest/forest.con",
 				onWater = false,
 				position = { 
@@ -122,17 +92,7 @@ return {
 				tag = "forest",
 			},
 			{ 
-				angle = 1.13968,
-				fileName = "::/industries/forest/forest.con",
-				onWater = false,
-				position = { 
-					x = 1776,
-					y = -3520,
-				},
-				tag = "forest",
-			},
-			{ 
-				angle = -0.167052,
+				angle = -2.18166,
 				fileName = "::/industries/fishing_grounds/fishing_grounds.con",
 				onWater = true,
 				position = { 
@@ -142,7 +102,7 @@ return {
 				tag = "fishing_grounds",
 			},
 			{ 
-				angle = -1.47349,
+				angle = -0.0872665,
 				fileName = "::/industries/fishing_grounds/fishing_grounds.con",
 				onWater = true,
 				position = { 
@@ -152,7 +112,57 @@ return {
 				tag = "fishing_grounds",
 			},
 			{ 
-				angle = -0.766176,
+				angle = -2.00713,
+				fileName = "::/industries/fishing_grounds/fishing_grounds.con",
+				onWater = true,
+				position = { 
+					x = -5584,
+					y = 848,
+				},
+				tag = "fishing_grounds",
+			},
+			{ 
+				angle = 1.8326,
+				fileName = "::/industries/fishing_grounds/fishing_grounds.con",
+				onWater = true,
+				position = { 
+					x = -2096,
+					y = 7600,
+				},
+				tag = "fishing_grounds",
+			},
+			{ 
+				angle = 1.48353,
+				fileName = "::/industries/fishing_grounds/fishing_grounds.con",
+				onWater = true,
+				position = { 
+					x = 5248,
+					y = 5056,
+				},
+				tag = "fishing_grounds",
+			},
+			{ 
+				angle = -0.261799,
+				fileName = "::/industries/fishing_grounds/fishing_grounds.con",
+				onWater = true,
+				position = { 
+					x = 2000,
+					y = -6496,
+				},
+				tag = "fishing_grounds",
+			},
+			{ 
+				angle = 0.959931,
+				fileName = "::/industries/fishing_grounds/fishing_grounds.con",
+				onWater = true,
+				position = { 
+					x = -1344,
+					y = -5424,
+				},
+				tag = "fishing_grounds",
+			},
+			{ 
+				angle = -0.785398,
 				fileName = "::/industries/fishing_grounds/fishing_grounds.con",
 				onWater = true,
 				position = { 
@@ -162,17 +172,17 @@ return {
 				tag = "fishing_grounds",
 			},
 			{ 
-				angle = 0.645064,
+				angle = -2.35619,
 				fileName = "::/industries/oil_platform/oil_platform.con",
 				onWater = true,
 				position = { 
 					x = -6992,
-					y = -3264,
+					y = -3248,
 				},
 				tag = "oil_platform",
 			},
 			{ 
-				angle = 0.922816,
+				angle = -0.959931,
 				fileName = "::/industries/oil_platform/oil_platform.con",
 				onWater = true,
 				position = { 
@@ -182,7 +192,7 @@ return {
 				tag = "oil_platform",
 			},
 			{ 
-				angle = -0.295455,
+				angle = -0.0872665,
 				fileName = "::/industries/oil_platform/oil_platform.con",
 				onWater = true,
 				position = { 
@@ -192,7 +202,7 @@ return {
 				tag = "oil_platform",
 			},
 			{ 
-				angle = 1.06644,
+				angle = 2.79928,
 				fileName = "::/industries/saw_mill/saw_mill.con",
 				onWater = false,
 				position = { 
@@ -202,12 +212,12 @@ return {
 				tag = "saw_mill",
 			},
 			{ 
-				angle = -1.29598,
+				angle = -3.05433,
 				fileName = "::/industries/oil_refinery/oil_refinery.con",
 				onWater = false,
 				position = { 
-					x = 6048,
-					y = 656,
+					x = -4416,
+					y = -1056,
 				},
 				tag = "oil_refinery",
 			},

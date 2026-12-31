@@ -12,7 +12,7 @@ Dragon's Spine: a South-East Asian main island split by one long diagonal ridge,
 | Heights | -70.7 to 664.3 m; land median 66.7 m |
 | Land slope | < 3 %: 26 %, > 40 %: 48 % |
 | Towns | 11 (cap 20); street connections: 8/8 edges buildable + 2 sea links (ships) |
-| Industries | 21 from the towns' starting needs (demand) |
+| Industries | 22 from the towns' starting needs (demand) |
 
 ## Import
 
@@ -20,7 +20,7 @@ Dragon's Spine: a South-East Asian main island split by one long diagonal ridge,
 2. Map Editor: create a **Tropical** editor map (the climate cannot be changed later), **Very Large 1:1**, economy **Tropical**, name list **Asia** (the game names industries after a random town of the list).
 3. Terrain: import `tulang_naga_heightmap` with Minimum Height **-80.0**, Maximum Height **670.0**, Water Level **0**.
 4. Biomes tab: `tulang_naga_biomes` as the biome image; `tulang_naga_islands`, `tulang_naga_mountains`, `tulang_naga_volcano` as the layers.
-5. Towns & Industries: import `tulang_naga_towns_industries`. Then Main Street Connections, Generate, and save the map.
+5. Towns & Industries: select `tulang_naga_towns_industries`, wait for the right-hand preview to update, click **Import**, wait for it to finish, then click **Import a second time** (`Keep Towns = No`, `Keep Industries = No`) so industries spawn after the imported towns exist and inherit `<nearest town> <type>` names. Then open Main Street Connections, click **Generate**, and save the map.
 
 ## Regenerate
 
@@ -28,10 +28,10 @@ Nothing here is hand-edited; the files are the output of:
 
 ```
 .venv\Scripts\python.exe tf3_terrain.py --theme islands --climate tropical --seed 3 --size 4097 --out out/package/tulang_naga/map
-.venv\Scripts\python.exe tools/place_towns_industries.py --map out/package/tulang_naga/map --towns 20 --industries demand --seed 1
+.venv\Scripts\python.exe tools/place_towns_industries.py --map out/package/tulang_naga/map --towns 20 --industries demand --seed 1 --grade
 ```
 
-at commit `bbdb950569` with the GPU backend (`python tools/package_map.py --verify example/maps/tulang_naga` checks the hashes in `map.json`). The GPU and CPU backends differ by under 0.1 m at a few pixels.
+at commit `5257c793fa` with the GPU backend (`python tools/package_map.py --verify example/maps/tulang_naga` checks the hashes in `map.json`). The GPU and CPU backends differ by under 0.1 m at a few pixels.
 
 ## Files
 
