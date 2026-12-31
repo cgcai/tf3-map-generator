@@ -1,101 +1,145 @@
 ---
 name: tf3-map
 description: >-
-  Generate, compare, place towns/industries on, package and hand over Transport
-  Fever 3 heightmaps with this repo's generator. Use for any request to make a
-  TF3 map, pick or switch a map theme (e.g. South China ria coast, South-East
-  Asian islands), list the supported themes or climates, run a seed contact
-  sheet, place towns and industries, package a finished map under example/maps,
-  or prepare a test set for the game.
+  End-to-end Transport Fever 3 map design, terrain generation, seed screening,
+  town/industry placement, visual review, and reproducible packaging. Use for
+  any request to design a TF3 map or gameplay layout (e.g. Singapore 1950s,
+  water-expedient archipelago), list or switch map themes/climates, calibrate
+  parameters, run seed contact sheets, screen and reject seeds with dead zones,
+  place or grade towns/industries, or package/organize maps under example/maps.
 ---
 
-# TF3 Map Generator Workflow
+# TF3 Map Creation Workflow
 
-Repo: the project root (`tf3_terrain.py`, package `tf3map/`, `tools/`).
-Read [GEMINI.md](../../../GEMINI.md) for the design rules, ground rules, and
-local paths. Run Python only as `.venv\Scripts\python.exe` (never `pip install`
-globally). Outputs go to `out/` (git-ignored).
+Read [GEMINI.md](../../../GEMINI.md) for ground rules, worktree `.venv` fallback,
+and `CUPY_CACHE_DIR`. Run Python via `.venv\Scripts\python.exe` (or main repo
+venv when in a worktree). Outputs go to `out/` (git-ignored).
 
-## Reference Docs (read on demand)
+## Reference Docs (Read on Demand)
 
-- [TF3 Game Facts & Engine Internals](./references/tf3_game_facts.md) — official
-  wiki specs, Deluxe reference maps, coordinates, tropical climate node trees,
-  biome/layer masks, map sizes, town counts, and main street MST/bridge limits.
 - [Pipeline & Tools Reference](./references/pipeline_and_tools.md) — `ria_coast`
-  and `islands` pipeline stages, GPU backend (`xp.py`), timing, full CLI tool
-  details, and packaged example maps.
-- [Iterations & Backlog](./references/iterations_and_backlog.md) — v1–v12
-  engineering lessons learned (avoid regressing solved terrain artifacts) and
-  open next steps.
+  and `islands` pipelines, GPU backend, full CLI flags, placement rules, and
+  packaged example maps.
+- [Design Direction & Lessons Learned](./references/design_direction.md) —
+  theme-specific design rules, v1–v12 terrain lessons (avoid regressing solved
+  artifacts), and historical parameter findings.
+- Helper script: [audit_batch.py](./scripts/audit_batch.py) — fast, read-only
+  audit table for a contact sheet batch or single map (checks `import_settings`,
+  slopes, water connectivity, volcano mask, placement MST/coverage).
 
-## Themes
+## Themes & Climates
 
-A **theme** is a landscape style: its own pipeline and parameter defaults
-(`tf3map/themes/`). A **climate** is the game climate the map is made for
-(biome masks; `tf3map/climates.py`). A theme lists the climates it supports;
-the first is its default.
-
-List the themes (name, title, climates, default sea share, inspiration):
+A **theme** (`tf3map/themes/`) defines a landscape pipeline and parameter
+defaults; a **climate** (`tf3map/climates.py`) defines game biomes and layer
+masks. Inspect what is available first:
 
 ```powershell
 .venv\Scripts\python.exe tf3_terrain.py --list-themes
 ```
 
-Switch theme with `--theme NAME` (default `ria_coast`), and climate with
-`--climate NAME` (default: the theme's first). Every tool that runs the
-generator takes the same flag:
+> [!WARNING] **CLI `--set` Trap:** `tf3_terrain.py --set` uses `nargs="*"`.
+> Always pass **all** overrides after ONE `--set` (`--set k1=v1 k2=v2`).
+> Passing `--set k1=v1 --set k2=v2` silently discards `k1=v1`!
+
+Check `tools\place_towns_industries.py --help` and `tools\package_map.py --help`
+on the current branch before running—newer branches expose opt-in flags like
+`--grade`, `--gap-goal 2450`, `--fill-cap 12`, and `isl_edge_wave=1.0`.
+
+## End-to-End Workflow
+
+### 1. Gameplay Scoping (Before Running Heavy Generation)
+
+Clarify or confirm the gameplay contract up front:
+- **Map size & climate:** Default **Very Large 1:1 (`4097 px` / `16.4 km`)**
+  (largest non-experimental TF3 size). Seeds differ per theme and per `--size`.
+- **Transport dynamics:** Rail/road vs. shipping balance (e.g., for
+  water-expedient islands, seal the dividing ridge with `isl_ridge_open=0`,
+  widen inter-island channels, disable tombolos `tombolo_n=0`, and lighten reefs).
+- **Economy & era:** `Tropical` (`tropic.eco`, 5 tier-0 chains, 2 balanced needs
+  per town) for `islands`; `All industries` for `ria_coast` (or when bricks,
+  cement, steel, rubber, etc. fit the scenario).
+- **Landform guardrails:** Volcanoes **off** (`isl_volcano=0`) unless explicitly
+  asked; no dredged ports; zero dead zones (every area needs a reason to visit).
+- **Design-only requests** (e.g. *"how would you organize a 1950s Singapore map?"*):
+  Structure around distinct gameplay regions, terrain bottlenecks/harbours,
+  11–15 settlements spaced for TF3's scale, starting tier-0 chains, era
+  progression arc, and concrete upfront choices (aspect ratio, borders, economy).
+
+### 2. Single-Seed Parameter Calibration
+
+Before running a 6–12 seed contact sheet, test new `--water` or `--set` values
+on **one seed** at full `4097` size:
+1. Set `$env:CUPY_CACHE_DIR = "$PWD\out\.cupy_cache"` (prevents silent CPU fallback).
+2. Run `tf3_terrain.py` + `tools\place_towns_industries.py` on 1 seed.
+3. Verify:
+   - Sea-level rise stayed near ~5 m (high `--water` with high `isl_drown` can
+     trigger 20+ m SLR, drowning coastal aprons and slashing town count).
+   - `water_bodies == 1`, `edge_land_km2 == 0` (for `islands`), volcano mask
+     extrema `(0, 0)` when volcano is off.
+   - Town count near target (11–14 on VL `islands`), slopes and relief look
+     natural in `*_preview.png` and `*_placement.png` (inspect via `read_file`).
+
+### 3. Contact Sheets & Placement Screening
+
+Run 6–12 seeds in parallel (`--jobs 2` or `3` at 4097 px; each uses ~3–4 GB RAM):
 
 ```powershell
-.venv\Scripts\python.exe tf3_terrain.py --theme islands --seed 5 --out out\isl\s5
-.venv\Scripts\python.exe tools\contact_sheet.py --theme islands --tag isl_a --seeds 1 2 3 4 5 6 --jobs 3
-.venv\Scripts\python.exe tools\package_map.py --theme islands --name "Name" --seed 5 --towns 20
+$env:CUPY_CACHE_DIR = "$PWD\out\.cupy_cache"
+.venv\Scripts\python.exe tools\contact_sheet.py --theme islands --tag batch1 `
+  --seeds 5 7 13 19 23 29 --size 4097 --jobs 2 --cols 3 -- --water 0.58 --set isl_volcano=0 isl_ridge_open=0
 ```
 
-`*_settings.json` records the theme and climate, and the placement tool reads
-it from there (names and site types follow the theme), so placement needs no
-theme flag. `--set key=value` overrides any parameter of the chosen theme
-(`theme_params`); unknown keys are an error.
+> [!WARNING] **Contact Sheet Clobber Trap:** `contact_sheet.py` always writes
+> `out\sheets\<TAG>.png` regardless of `--image`. Before running
+> `--image placement --reuse`, copy `out\sheets\<TAG>.png` to
+> `out\sheets\<TAG>_preview.png` (or copy the generated placement sheet to
+> `<TAG>_placement.png` and re-run `--image preview --reuse`).
 
-A seed means a different landscape per theme and per `--size`: choose seeds
-again when either changes. Judge maps at their real size (Very Large 4097 px =
-16.4 km is the default).
+Run placement across the batch (2–3 in parallel, saving logs to `s<SEED>_place.log`
+so `audit_batch.py` can summarize them), then screen every seed strictly:
+1. Run `.venv\Scripts\python.exe .agents\skills\tf3-map\scripts\audit_batch.py --sheet out\sheets\batch1`
+   (and run any dead-zone pixel check if strict zero-dead-zone filtering is active).
+2. **Reject seeds** with unvisited dead zones, broken/failed land MST edges,
+   unconnected `NO ROUTE` industries, drowned aprons, or missing base supply chains.
+3. Visually inspect the contact sheet and candidate `*_placement.png` images via
+   `read_file`. If screening multiple batches, build a curated 2×2 comparison
+   sheet of only the passing seeds.
+4. Present the shortlist to the user with a **per-seed gameplay mechanics summary**
+   (settlements, land MST vs. sea/ridge links, supply chain geography, terrain
+   bottlenecks, and trade-offs).
 
-Adding a theme: a new module `tf3map/themes/<name>.py` defining `THEME`
-(`name`, `title`, `summary`, `inspiration`, `climates`, `defaults`, `params`,
-`generate`) plus one line in `tf3map/themes/__init__.py`. Reuse the stage
-helpers in `tf3map/stages.py` (`init_run`, `raise_relief`, `valley_floors`,
-`fine_incision`, `slope_cap`, `export`). Adding a climate: an entry in
-`tf3map/climates.py` with the game's biome and layer names (from the climate's
-`.clima.lua`) and a biome-mask function.
+### 4. Iterative Refinement on the Chosen Seed
 
-## Workflow
+Once the user picks a seed (e.g. Seed 71):
+- **Preserve raw ungraded terrain:** Save ungraded `tf3_terrain.py` outputs in
+  `out\<iter>\raw\` and copy them into `out\<iter>\` before each placement/grading
+  pass (`--grade`). This avoids 2-minute terrain rebuilds on placement tweaks and
+  prevents double-grading drift.
+- **Visual before/after proof:** Whenever tuning coastlines, grading, orientation,
+  or placement, generate side-by-side 4 m zoomed before/after crops (showing
+  building pads, field plots, shorelines, and road vectors) into the artifact
+  directory and inspect them with `read_file` before reporting to the user.
+- **Self-validation:** Always run `tools\place_towns_industries.py --map <PREFIX> --check <PREFIX>_towns_industries.lua`
+  and verify 0 failed land MST edges, 0 submerged pads/fields, and no 90° cliffs.
+- **Map naming:** Give the map an evocative regional name matching its theme
+  (e.g. Malay/Indonesian for SEA islands like *Tulang Naga*, *Bukit Meja*,
+  *Nusa Belah*; South China names for `ria_coast` like *Chaoshan Coast*).
 
-1. **Seeds:** Run a contact sheet of 6–12 seeds for the theme
-   (`out\sheets\TAG.png`), inspect it visually, and shortlist with the user.
-2. **Map:** Run `tf3_terrain.py --theme T --seed S --out out\DIR\sS`; inspect
-   the preview and `_settings.json` (import Min/Max, slope shares, land share).
-3. **Towns and industries:** Run
-   `tools\place_towns_industries.py --map out\DIR\sS --towns 20`
-   (default `--industries demand`; `raw|starter|all` on request). The town
-   count is a cap. Inspect `_placement.png` and the log (street MST, sea links
-   between islands, coverage).
-4. **Test in game** *(only with the user's explicit approval for each copy or
-   delete)*: copy into the Steam userdata folders using a clear generated-map
-   prefix in every file name (e.g., `<prefix>_<tag>_heightmap.png` to
-   `heightmaps\`, biomes + layer masks to `biomes\`, `_towns_industries.lua` to
-   `towns_industries\`), verify by SHA-256 hash, and give the import steps:
-   - Create an editor map of the theme's climate and matching size with the
-     appropriate economy (`All industries` for `ria_coast`, `Tropical`
-     economy for `islands`).
-   - Import heightmap with Min/Max from `_settings.json`, Water Level `0`.
-   - Biomes tab: import biomes image + layer masks (`islands`, `mountains`,
-     `volcano`).
-   - Towns & Industries import, then Main Street Connections -> Generate ->
-     save. (Industry names cannot be imported; the game names them from the
-     map's name list — pick Chinese for `ria_coast`, Asia for `islands`.)
-5. **Package** a map the user wants to keep:
-   `tools\package_map.py --theme T --name "Name" --seed S --towns 20`
-   writes `example/maps/<slug>/` (files, `map.json` with seed, theme, climate,
-   commands, commit and hashes, README with import steps);
-   `--verify example/maps/<slug>` regenerates and compares hashes. Commit when
-   the user asks.
+### 5. In-Game Test & Packaging
+
+- To hand over a test set to Steam userdata, inspect existing userdata, or triage
+  in-game screenshots/logs, switch to the [tf3-ingame-test](../tf3-ingame-test/SKILL.md)
+  skill.
+- To package a finished map the user wants to keep (zero hand edits):
+
+```powershell
+$env:CUPY_CACHE_DIR = "$PWD\out\.cupy_cache"
+.venv\Scripts\python.exe tools\package_map.py --theme T --name "Map Name" --seed S --towns 20
+.venv\Scripts\python.exe tools\package_map.py --verify example\maps\<slug>
+```
+
+- **Example map organization:** Keep mature/canonical packaged maps directly
+  under `example/maps/<slug>/`; move incomplete or superseded maps under
+  `example/maps/incomplete/<slug>/` when requested, updating `example/maps/README.md`
+  and verifying `package_map.py`'s index generator preserves the split.
+- Commit when the user asks and verify a clean worktree (`git status`).

@@ -1,198 +1,75 @@
 # TF3 Map Generator
 
-Out-of-band terrain generator for **Transport Fever 3**. It writes a 16-bit
-grayscale PNG heightmap imported through the in-game Map Editor. The goal is a
-realistic-looking map that is also good to play on. A native in-game generator
-(`.gen.lua` + node tree) is explicitly **not** required.
+Out-of-band terrain and placement generator for **Transport Fever 3**. Writes 16-bit grayscale PNG heightmaps, climate biome/layer masks, and Map Editor `towns_industries` Lua imports. Goal: realistic-looking maps that play well across transport modes. A native in-game `.gen.lua` generator is explicitly **not** required.
 
-For full generation/packaging workflows, engine internals, pipeline stages, and
-iteration lessons learned, activate the **`tf3-map`** skill at
-`.agents/skills/tf3-map/SKILL.md` and its reference docs under
-`.agents/skills/tf3-map/references/`:
-- [tf3_game_facts.md](./.agents/skills/tf3-map/references/tf3_game_facts.md) — official wiki specs & game-file scan findings (climate node trees, layer masks, map sizes, MST/bridge limits).
-- [pipeline_and_tools.md](./.agents/skills/tf3-map/references/pipeline_and_tools.md) — `ria_coast` & `islands` pipelines, GPU backend (`xp.py`), timing, and full CLI tool reference.
-- [iterations_and_backlog.md](./.agents/skills/tf3-map/references/iterations_and_backlog.md) — v1–v12 engineering lessons learned and open next steps.
+## Project Skills (Load on Demand)
 
-## Ground rules
+Activate the matching skill under `.agents/skills/` instead of improvising procedures:
 
-- Python dependencies go in the project venv `.venv/` only. Never `pip install`
-  into the global interpreter. Run everything with `.venv\Scripts\python.exe`.
-  Setup (Windows): `py -m venv .venv`, then
-  `.venv\Scripts\python.exe -m pip install -r requirements.txt`; optionally
-  `-r requirements-gpu.txt` (CuPy; never in `requirements.txt`).
-- Generated outputs go in `out/` (git-ignored). Commit code, docs and small
-  preview JPEGs only, never heightmaps — except finished maps the user asks
-  to keep, packaged with `tools/package_map.py` under `example/maps/<slug>/`
-  (heightmap, biome masks, towns/industries, `map.json` with seed, commands,
-  commit, versions and hashes, README with import steps).
-- Commit at meaningful milestones with clear messages.
-- Prefer wall-clock speed over tokens: run seeds in parallel
-  (`tools/contact_sheet.py`). The main session is the **orchestrator**: split
-  work into pieces with clear file ownership, delegate them to parallel
-  background subagents, stay responsive to the user, review and integrate
-  (docs, commits). Agents sharing the working tree must not run
-  `git checkout`/`reset`/`stash` or edit files outside their assigned list.
+| Skill | Use When |
+|---|---|
+| [tf3-map](.agents/skills/tf3-map/SKILL.md) | Designing a TF3 map, switching themes/climates, calibrating parameters, running seed contact sheets, screening dead zones, placing towns/industries, or packaging under `example/maps/`. |
+| [tf3-ingame-test](.agents/skills/tf3-ingame-test/SKILL.md) | Auditing/copying/deleting files in Steam userdata, writing Map Editor import steps (two-pass workaround), reading `crash_dump/stdout.txt`, or triaging in-game screenshots/bugs. |
+| [tf3-game-forensics](.agents/skills/tf3-game-forensics/SKILL.md) | Verifying TF3 engine facts, economies, climates, industry footprints/skirts/field plots/road snap nodes, `map_editor.tl`, or Zstd-compressed `.sav` files against the Steam install. |
+| [tf3-dev-verify](.agents/skills/tf3-dev-verify/SKILL.md) | Editing/refactoring `tf3map/` or `tools/`, adding themes/climates, preserving byte-for-byte map reproducibility, running lint/tests/GPU verification, or orchestrating parallel subagents. |
 
-## Design direction (from the user)
+## Ground Rules & Environment Hygiene
 
-**Themes** (2026-10-09): the generator makes several landscape styles,
-`--theme NAME` (`--list-themes`); `ria_coast` (default) and `islands`. Do not
-fixate on tropical: themes list the game climates they support (`--climate`),
-and new themes/climates must fit the seam (`tf3map/themes/`,
-`tf3map/climates.py`). The rules on water, ports, dredging, water level, size,
-economy and town/industry placement below hold for every theme.
+- **Project venv only:** Never `pip install` globally. Run Python via `.venv\Scripts\python.exe`.
+  - **Worktree fallback:** Git worktrees do not contain git-ignored `.venv/` or `out/`. If `.venv\Scripts\python.exe` is missing, use the main repo venv at `C:\Users\cgcai\projects\TF3MapGenerator\.venv\Scripts\python.exe` (retry with `BypassSandbox: true` if sandboxed execution denies access outside the worktree; also check `C:\Users\cgcai\projects\TF3MapGenerator\out\game_files\` for extracted game files).
+  - Setup (Windows): `py -m venv .venv`, `.venv\Scripts\python.exe -m pip install -r requirements.txt`; optional GPU backend: `-r requirements-gpu.txt` (CuPy; never add to `requirements.txt`).
+- **Sandboxed GPU cache (critical):** Inside the terminal sandbox, CuPy cannot write `%USERPROFILE%\.cupy\kernel_cache` and silently falls back to CPU, causing `< 0.1 m` pixel diffs that break `package_map.py --verify` on GPU-packaged maps. Always set `$env:CUPY_CACHE_DIR = "$PWD\out\.cupy_cache"` when running GPU generation or verification inside the sandbox.
+- **Git in worktrees:** Because a worktree's `.git` file points outside the worktree (`C:/Users/cgcai/projects/TF3MapGenerator/.git/worktrees/...`), sandboxed `git` fails with `fatal: not a git repository: (NULL)` (and `.git/index.lock` can block writes). Retry `git` commands with `BypassSandbox: true` when sandboxed `git` fails.
+- **PowerShell hygiene:**
+  - Never run multi-line or heavily quoted Python snippets via `python -c "..."` in `pwsh`; write a scratch `.py` file under `<artifact_dir>/scratch/` and run it.
+  - Never run unpruned `Get-ChildItem -Recurse` over the repo root (`.venv/` and `out/` stall it); use `git ls-files` or exclude `.venv`, `out`, `.git`, `__pycache__`.
+- **Outputs & commits:**
+  - Generated outputs go in `out/` (git-ignored). Commit code, docs, and small preview JPEGs only—never raw heightmaps except finished maps packaged via `tools/package_map.py` under `example/maps/<slug>/` (no hand edits; mature maps at top level, WIP/earlier maps under `example/maps/incomplete/` when requested).
+  - Commit at meaningful milestones with clear messages and verify a clean worktree.
+  - Never modify existing default behavior in a way that breaks SHA-256 reproducibility of committed `example/maps/` packages; gate new behavior behind opt-in parameters or CLI flags.
+- **Multi-agent orchestration:** Prefer wall-clock speed over tokens—run seeds in parallel (`tools/contact_sheet.py`) and decompose independent work across background subagents with **strictly disjoint file ownership**. Subagents sharing the working tree must never run git write commands (`checkout`, `reset`, `stash`, `commit`) or edit files outside their assigned list.
 
-### `ria_coast` (default)
+## Non-Negotiable Design Pillars
 
-- **Tropical biome, modelled on the South China coast** (eastern Guangdong /
-  southern Fujian: Shantou and the Han River delta, Xiamen, Hong Kong):
-  ria coast with drowned valleys, bays and steep granite islands; a flat
-  deltaic plain where the main river enters its drowned valley; flat paddy
-  valley floors between steep, densely gullied hills; NE-SW ranges of
-  ~800–1100 m parallel to the coast.
-- **One map edge is open sea**, and **all water is one connected body**
-  (navigability starts with connectivity).
-- **No dredged or graded approaches by default.** Rivers and coasts keep
-  their natural depths; part of the game is the player dredging channels and
-  choosing where to cut passes.
-- **No port/harbour sites.** Ports are player-built and siting them is part
-  of the challenge. When generating towns/industries, fishing grounds and
-  other (`onWater`) industries are fine.
-- **Meanders only on wide soft alluvium** (deltas, broad plains). In valleys
-  confined by hills a river follows the valley with mild irregular wandering.
-- Water Level in the import is always **0 m** (the wiki's recommendation).
-- **Target size: Very Large 1:1 (4097 px, 16.4 km)**, the default `--size`
-  (chosen 2026-10-08 so enough towns fit; Large 3585 before), with **20
-  towns** (`--towns 20`; the game's own default there would be 21). A seed
-  gives a different landscape at each size (the noise is drawn on the map
-  grid), so seeds must be re-chosen when the size changes.
-- **Seed 17 at Very Large is the canonical map** (chosen 2026-10-08 from a
-  12-seed Very Large sheet, `out/sheets/vl_seeds`; runner-up 31): sea on
-  the west, a ria bay with branching arms in the NW and Ha Long islands
-  offshore, three rivers draining west from one range in the SE (~1360 m)
-  through hill country to coastal/deltaic plains, a karst plain in the
-  north. **No offshore island** (the user declined it). At Large the
-  shortlist was 37, 41, 29, 19, 11 (37 canonical there); those stay useful
-  regression seeds. Every region, including karst islands and hills, needs
-  a reason to go there (a town or industries); put some resources on
-  plateau tops.
-- **Not flat**: South China is mostly hills ("eight parts mountain, one part
-  water, one part farmland"); flat land is deltas, coastal plains, paddy
-  valley floors and basins. The shipped TF3 maps have 21–39% of land steeper
-  than 40%, so ~25–30% is in character.
-- **A composite of real-world terrain provinces** is wanted, even if they do
-  not occur together: ranges concentrated in **one area** (with passes),
-  granite hill country, a red-bed **Danxia** mesa zone, **tower karst**
-  (Guilin/Li River) and karst islands (Ha Long Bay), ria coast, a delta.
-- **Silty coast, rare deep harbours**: shallow shelf, mouth bars; one (or
-  two) natural deep-water harbours per map. **Rivers are never deeper than
-  the bay they drain into**, and blend into the sea floor at the mouth.
-- **Industries for an "all industries" game** (paper mills etc. in the
-  tropics are fine); logical, terrain-aware placement; still no ports.
-- **Towns and industries where they would really be**: towns at estuary
-  heads / lowest bridging points, delta and bay-head towns, confluences,
-  valley mouths, pass gateways; industries next to their inputs and markets
-  by *route* distance (never an oil refinery across the range from its
-  crude, as the stock game does). **A reason to go to every part of the
-  map** (resources out in the hills, range and plateaus). Default town count
-  as the game's (Large 1:1: 16), towns >= ~2 km apart, and every edge of the
-  game's town-connection tree buildable.
-- **River look** (user, 2026-10-08): narrow near the source, wide at the
-  mouth; upstream the valley floor rises and the banks get higher and
-  steeper (the flat water plane forbids a climbing river); no beach-like
-  gentle banks.
+Full per-theme rules and v1–v12 engineering lessons live in [design_direction.md](.agents/skills/tf3-map/references/design_direction.md). Across **every** theme:
 
-### `islands` theme (user, 2026-10-09/10)
+1. **Themes & climates are decoupled:** Switch landscape style via `--theme NAME` (`--list-themes`) and game climate via `--climate NAME`. New themes/climates fit `tf3map/themes/` and `tf3map/climates.py`.
+2. **Water & coasts:** Water Level is always `0 m` (one flat water plane). All water is **one connected body**. No dredged/graded approaches by default and **no port/harbour sites** (ports and dredging are player decisions; `onWater` industries like fishing grounds and oil platforms are fine).
+3. **Standard target size:** **Very Large 1:1 (`4097 px` / `16.384 km`)** is the largest standard non-experimental TF3 size and the default `--size`. Judge maps at real size; seeds produce different landscapes per theme and per `--size`.
+4. **Gameplay-first placement & zero dead zones:**
+   - Every region/island must give the player a reason to visit; **reject seeds with dead zones**.
+   - Towns sit at real geographic sites (`--towns 20` is a ceiling, not a quota; target **11–14 settlements** on Very Large `islands` maps). Every town-connection MST edge on land must be buildable.
+   - Industries sit near inputs/markets by *route* distance, never blocking town MST roads, never partially submerged (including outer `fieldConfig.fields` plots up to ~314 m), oriented toward roads (`street_cross_01/02` `±X` snap ends), and never creating 90° terrain cliffs.
+   - Economy matches the theme: **`Tropical` (`tropic.eco`)** for `islands` (5 tier-0 chains, 2 balanced needs per town), **`All industries`** for `ria_coast`.
+   - Volcanoes are **off by default** (`isl_volcano=0`) unless explicitly requested.
 
-- Why: the game's tropical climate is tuned for an archipelago (its native
-  generator has Ocean/Islands sliders, no rivers, sand on every shore).
-  **South-East Asian islands** (Taiwan, Phuket, Bali, Singapore, Java,
-  Borneo, Koh Samui/Phangan, Langkawi, Lantau, Nusa Penida, El Nido...).
-  **Avoid rivers.** Sea on all edges, one connected water body.
-- **Force the player to interact with all islands.** The **main island is
-  divided by a central ridge** (a continuous crest) so routes must go
-  round it, over a pass or through a tunnel.
-- **Passes and the way round are optional** (user, 2026-10-10): one seeded
-  draw, `isl_ridge_open` (own random stream; `--set` forces a level), sets
-  how open the ridge is, from 0 sealed (no road at all: the player grades,
-  tunnels or uses boats) to 3 (a low col plus a gentle way round). The
-  level and the measured crossing and round grades are reported in
-  `settings.json` and on the sheet.
-- **No sculpted passes** (user, 2026-10-10, after the v54 s4 test: "reads
-  too artificial"): graded pass valleys (filled floors, lowered cols) were
-  removed. For now (user: "a natural looking map I have to plan around")
-  there are no passes of any kind: cols come from the evolution only, and
-  `isl_ridge_open` only decides whether there is a way round.
-- **Plains not dead flat** (same test): hills get the ria relief
-  exaggeration; plains keep relief (piedmont fans, swells, knolls, beach
-  ridges, dry channels) while staying buildable.
-- **Tombolos are broad isthmuses** (user, 2026-10-10), natural necks of
-  land several hundred metres wide, not thin sand bars.
-- **Smaller islands are one terrain feature each** (no dividing ridge), and
-  **each must support a town or an industry** (buildable) while looking
-  natural; game concessions are fine (flat aprons/terraces) as long as it
-  stays visually appealing.
-- **Only formations of the region**: no Guilin tower karst on land and no
-  Danxia (they do not occur with these islands); sea karst islets (Phang
-  Nga, El Nido) are regional and stay.
-- **The volcano is off** (`isl_volcano=1` still builds it): it took a lot
-  of space and reads as bolted on. User (2026-10-10): rework it later,
-  possibly as its own theme (a Bali-like volcanic island). When on:
-  compact, < ~950 m (the game's volcano layer only counts below 1000 m).
-- **Seed 11 is the user's favourite** (v57, 2026-10-10): a main island
-  with two sides and a smaller north island with buildable space. Keep
-  its character when changing the theme; check it in every crop set.
-- Town/industry rules carry over. The placement tool gives every island
-  (and each side of the ridge) a role linked to other regions by chains.
-  **20 towns is a ceiling, not a target** (user, 2026-10-10): towns only
-  at logical sites with Chaoshan spacing, best first, stop when no good
-  site is left; no gap-fill towns. Coverage comes from industries.
-  **Target 11–14 settlements** on a Very Large islands map (user,
-  2026-10-14, Tulang Naga: 10 was too few for the game's balance, 15 too
-  dense). The game's own default is 21 for Very Large (`0.4 * floor(0.2 * km^2)`
-  of the whole map, sea included), and industries are also set per km^2 of
-  map, so few towns concentrate industries and pollution.
-- **Tropical economy** (user, 2026-10-14): island maps use the climate's
-  own economy (`tropic.eco`): no brickworks, clay pit, cement plant,
-  brewery, paper mill or printing press (bricks ran as an "infinite
-  resource machine"); oil from oil platforms (oil well only as the game's
-  fallback); create the editor map with the Tropical economy. Every town
-  starts with exactly 2 needs, 1 commercial (fish, meat, vegetables) and
-  1 industrial (fuel, planks), balanced across towns as the game does;
-  unknown cargos are dropped on import, leaving a town with 1 need.
-- Industry names: the Lua has no name field (the editor's record has none;
-  the game names industries from the map's name list).
+## Local Paths (This Machine)
 
-## Paths (this machine)
+| Resource | Path | Access Policy |
+|---|---|---|
+| Main repo / shared venv | `C:\Users\cgcai\projects\TF3MapGenerator\` | Read-only from worktrees (`.venv`, `out\game_files\`). |
+| TF3 game install | `C:\Program Files (x86)\Steam\steamapps\common\Transport Fever 3` | **Read-only.** Never write without explicit user approval. |
+| Extracted game text | `out\game_files\` (via `tools\extract_game_files.py`) | Git-ignored. Note: loose unpacked files under `base\content\industries\` are not in `.zip`s—read them directly from the install. |
+| Steam userdata | `C:\Program Files (x86)\Steam\userdata\29456707\3493540\local\` | **Approval required** for every copy, overwrite, or delete. Read-only inspection and `crash_dump\stdout.txt` are safe. Use `gemini_<slug>_*` prefix and verify every copy by SHA-256. |
+| TF3 official wiki | `https://wiki.transportfever3.com/doku.php?id=<page>` | Reference (`gamemanual:...`, `modding:...`). |
 
-- **Game install** (read only; writing anything there needs the user's
-  approval): `C:\Program Files (x86)\Steam\steamapps\common\Transport Fever 3`
-  - Scripts and configs are inside `.zip` archives in `base\content\` and
-    `dlcs\...`, `mods\release\...`. Run `tools\extract_game_files.py` to
-    extract text files (Lua, Teal, `.mdl`, JSON) to `out\game_files\`
-    (git-ignored) for grepping.
-  - Deluxe reference maps: `dlcs\urbangames_deluxe_upgrade_pack\maps\`
-    (`Emerald Shores.sav` tropical, `Northern Gates.sav`, `Redrock Bends.sav`).
-- **Userdata**: `C:\Program Files (x86)\Steam\userdata\29456707\3493540\local\`
-  with `heightmaps\`, `biomes\`, `towns_industries\`, `save_maps\`,
-  `crash_dump\stdout.txt` (game log).
-  - **Approval required** for every copy to or delete from Steam userdata.
-  - Verify copies by SHA-256 hash.
-  - Use a clear, consistent filename prefix on generated test sets so they
-    are easy to identify and clean up (historically `claude_<tag>_*`; current
-    sets as of 2026-10-14: `claude_isl_s3_*` = `example/maps/tulang_naga` at
-    `a831ddc`, and `claude_isl_s11_*`, islands v62).
-  - Note: PowerShell's `Remove-Item` may be blocked under `Program Files`
-    without elevation; check permissions/Git Bash if needed after approval.
-- **Wiki**: `https://wiki.transportfever3.com/doku.php?id=<page>`
-  (`gamemanual:...`, `modding:...`).
-
-## Quick commands
+## Quick Commands
 
 ```powershell
+# List themes
 .venv\Scripts\python.exe tf3_terrain.py --list-themes
-.venv\Scripts\python.exe tf3_terrain.py --theme ria_coast --seed 17 --out out\vl\s17
-.venv\Scripts\python.exe tools\contact_sheet.py --theme islands --tag isl_a --seeds 1 2 3 4 5 6 --jobs 3
-.venv\Scripts\python.exe tools\place_towns_industries.py --map out\vl\s17 --towns 20
-.venv\Scripts\python.exe tools\package_map.py --theme islands --name "Name" --seed 5 --towns 20
+
+# Generate one map (GPU-safe in sandbox)
+$env:CUPY_CACHE_DIR = "$PWD\out\.cupy_cache"
+.venv\Scripts\python.exe tf3_terrain.py --theme islands --seed 3 --out out\isl\s3
+
+# Compare seeds in parallel (note: single --set flag with space-separated KEY=VAL)
+.venv\Scripts\python.exe tools\contact_sheet.py --theme islands --tag try1 --seeds 3 5 7 11 19 23 --jobs 3
+
+# Place towns & industries (check --help for branch-specific opt-in flags like --grade, --gap-goal)
+.venv\Scripts\python.exe tools\place_towns_industries.py --map out\isl\s3 --towns 20
+
+# Package or byte-verify a finished map
+.venv\Scripts\python.exe tools\package_map.py --theme islands --name "Map Name" --seed 3 --towns 20
+.venv\Scripts\python.exe tools\package_map.py --verify example\maps\tulang_naga
 ```
