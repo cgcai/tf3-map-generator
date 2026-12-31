@@ -406,21 +406,24 @@ def write_index() -> None:
         out: list[str] = []
         for mj in sorted(base.glob(pattern)):
             m = json.loads(mj.read_text(encoding="utf-8"))
+            imp = m["game"]["import_settings"]
+            mm = f"{imp['Minimum Height']:g} / {imp['Maximum Height']:g} m"
             out.append(
                 f"| [{m['name']}]({prefix}{m['slug']}/) | {m['seed']} | {m['game']['climate']}, "
-                f"{m['game']['map_size']} | {m['description']} |"
+                f"{m['game']['map_size']} ({m['game']['economy']}) | {mm} | {m['description']} |"
             )
         return out
 
     lines = [
-        "# Example maps",
+        "# Example Maps",
         "",
-        "Packaged maps from this generator, ready to import into the Transport Fever 3 Map Editor. "
-        "Each folder has the heightmap, biome masks, towns and industries, a `map.json` with the seed "
-        "and the exact commands, and a README with the import steps. Made with `tools/package_map.py`.",
+        "Packaged maps from this generator, ready to import into the **Transport Fever 3** Map Editor. "
+        "Each folder includes the 16-bit heightmap, climate biome & layer masks, `towns_industries.lua`, "
+        "preview images, a `map.json` manifest (seed, exact commands, and SHA-256 hashes), and a per-map README. "
+        "Generated reproducibly via `tools/package_map.py` (no hand edits).",
         "",
-        "| Map | Seed | Format | |",
-        "|---|---|---|---|",
+        "| Map | Seed | Format & Economy | Import Min / Max | Description |",
+        "|---|---|---|---|---|",
         *map_rows("*/map.json"),
     ]
     inc = map_rows("incomplete/*/map.json", "incomplete/")
@@ -431,11 +434,36 @@ def write_index() -> None:
             "",
             "Earlier or work-in-progress maps kept under `incomplete/`:",
             "",
-            "| Map | Seed | Format | |",
-            "|---|---|---|---|",
+            "| Map | Seed | Format & Economy | Import Min / Max | Description |",
+            "|---|---|---|---|---|",
             *inc,
         ]
-    lines.append("")
+    lines += [
+        "",
+        "## How to Load a Map in Transport Fever 3",
+        "",
+        "1. **Find your TF3 Steam userdata folder** (Windows default):  ",
+        "   `C:\\Program Files (x86)\\Steam\\userdata\\<steam-id>\\3493540\\local\\`  ",
+        "   *(Tip: inside the TF3 Map Editor's import dialogs, the folder icon opens each subfolder directly.)*",
+        "2. **Copy the map's files** from the chosen map folder into the matching userdata subfolders:",
+        "   - `<slug>_heightmap.png` → `heightmaps\\`",
+        "   - `<slug>_biomes.png`, `<slug>_islands.png`, `<slug>_mountains.png`, `<slug>_volcano.png` → `biomes\\`",
+        "   - `<slug>_towns_industries.lua` → `towns_industries\\`",
+        "3. **Create a new Map Editor map** matching the map's README (**Climate**, **Map Size**, **Economy**, and suggested **Town Name List**—climate and size cannot be changed later).",
+        "4. **Import the heightmap** (**Terrain → Generate Heightmap → Import**):",
+        "   - Select `<slug>_heightmap`.",
+        "   - Set **Minimum Height** and **Maximum Height** to the values shown in the table above (or `<slug>_settings.json`).",
+        "   - Set **Water Level** to **`0`** and click **Import**.",
+        "5. **Import biomes** (**Biomes** tab):",
+        "   - Select `<slug>_biomes` as the biome image and `<slug>_islands`, `<slug>_mountains`, `<slug>_volcano` as the layer masks, then click **Generate / Import**.",
+        "   - *(Skipping this step leaves the blank map's original biomes instead of matching the generated terrain.)*",
+        "6. **Import towns & industries — two-pass workaround** (**Towns & Industries → Import**):",
+        "   - Select `<slug>_towns_industries` and **wait for the right-hand preview to finish updating**.",
+        "   - Click **Import** once (`Keep Towns = No`, `Keep Industries = No`), wait for it to finish, then click **Import a second time** with the same settings.",
+        "   - *(TF3's Map Editor runs `makeIndustries` before `makeTowns` on a single pass; importing twice lets industries spawn after the imported towns exist so they inherit `<nearest town> <type>` names.)*",
+        "7. **Generate streets & save:** Open **Main Street Connections** → click **Generate** (on archipelago maps, inter-island sea links are expected to be served by ships/ferries), inspect shipping channels with the **Navigable Waters** data layer if desired, and **Save** the map.",
+        "",
+    ]
     (base / "README.md").write_text("\n".join(lines), encoding="utf-8", newline="\n")
 
 
