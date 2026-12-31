@@ -1,0 +1,288 @@
+{
+  "file": "C:\\Users\\cgcai\\projects\\TF3MapGenerator\\out\\package\\nusa_belah\\map_heightmap.png",
+  "size_px": 4097,
+  "map_side_km": 16.384,
+  "seed": 71,
+  "theme": "islands",
+  "climate": "tropical",
+  "backend": "GPU",
+  "import_settings": {
+    "Minimum Height": -60.0,
+    "Maximum Height": 640.0,
+    "Water Level": 0
+  },
+  "land_fraction": 0.399,
+  "height_m": {
+    "min": -56.5,
+    "max": 632.6,
+    "land_median": 58.7
+  },
+  "land_slope_share": {
+    "<3%": 0.248,
+    "<8%": 0.349,
+    ">40%": 0.464
+  },
+  "sea_level_rise_m": 5.0,
+  "way_round_terraces_xy_m": [],
+  "island_sites": [
+    {
+      "xy_m": [
+        -6292,
+        5580
+      ],
+      "island_km2": 1.59,
+      "built": true,
+      "radius_m": 155,
+      "height_m": 9.6,
+      "slope150_pct": 6.7,
+      "water_m": 238
+    },
+    {
+      "xy_m": [
+        6316,
+        2272
+      ],
+      "island_km2": 1.19,
+      "built": true,
+      "radius_m": 155,
+      "height_m": 10.1,
+      "slope150_pct": 6.3,
+      "water_m": 222
+    },
+    {
+      "xy_m": [
+        4696,
+        704
+      ],
+      "island_km2": 0.56,
+      "built": true,
+      "radius_m": 155,
+      "height_m": 14.0,
+      "slope150_pct": 6.7,
+      "water_m": 256
+    },
+    {
+      "xy_m": [
+        -5132,
+        -164
+      ],
+      "island_km2": 0.76,
+      "built": true,
+      "radius_m": 155,
+      "height_m": 9.7,
+      "slope150_pct": 6.9,
+      "water_m": 241
+    },
+    {
+      "xy_m": [
+        6168,
+        -2064
+      ],
+      "island_km2": 1.67,
+      "built": true,
+      "radius_m": 155,
+      "height_m": 9.0,
+      "slope150_pct": 6.8,
+      "water_m": 215
+    },
+    {
+      "xy_m": [
+        -5744,
+        -3732
+      ],
+      "island_km2": 6.66,
+      "built": true,
+      "radius_m": 155,
+      "height_m": 10.5,
+      "slope150_pct": 3.8,
+      "water_m": 226
+    },
+    {
+      "xy_m": [
+        5276,
+        -5812
+      ],
+      "island_km2": 5.08,
+      "built": false,
+      "radius_m": 150,
+      "height_m": 8.0,
+      "slope150_pct": 4.9,
+      "water_m": 301
+    },
+    {
+      "xy_m": [
+        3840,
+        5328
+      ],
+      "island_km2": 6.09,
+      "built": false,
+      "radius_m": 150,
+      "height_m": 116.8,
+      "slope150_pct": 6.4,
+      "water_m": 380
+    }
+  ],
+  "plateau_island": {
+    "km2": 6.0,
+    "top_m": 147,
+    "access_pct": 7.3,
+    "above_half": 0.51,
+    "above_two_thirds": 0.29,
+    "slope_top_median_pct": 9.8
+  },
+  "infill_km2": 8.9,
+  "ridge": {
+    "island_length_km": 14.1,
+    "crest_length_km": 12.8,
+    "crest_share": 0.91,
+    "crest_peak_m": 630,
+    "ends_open": [
+      false,
+      false
+    ],
+    "lowest_saddle_m": 360,
+    "flat_lt3pct_side": {
+      "broad": 0.301,
+      "steep": 0.221
+    },
+    "main_km2": 82.4,
+    "other_islands": [
+      {
+        "km2": 6.6,
+        "flat_lt3pct": 0.155,
+        "largest_flat_ha": 71.2,
+        "top_m": 189
+      },
+      {
+        "km2": 6.0,
+        "flat_lt3pct": 0.112,
+        "largest_flat_ha": 31.5,
+        "top_m": 147
+      },
+      {
+        "km2": 5.0,
+        "flat_lt3pct": 0.195,
+        "largest_flat_ha": 63.5,
+        "top_m": 180
+      },
+      {
+        "km2": 1.6,
+        "flat_lt3pct": 0.24,
+        "largest_flat_ha": 31.9,
+        "top_m": 139
+      },
+      {
+        "km2": 1.6,
+        "flat_lt3pct": 0.196,
+        "largest_flat_ha": 22.3,
+        "top_m": 145
+      },
+      {
+        "km2": 1.2,
+        "flat_lt3pct": 0.197,
+        "largest_flat_ha": 25.0,
+        "top_m": 101
+      },
+      {
+        "km2": 0.7,
+        "flat_lt3pct": 0.197,
+        "largest_flat_ha": 20.2,
+        "top_m": 102
+      },
+      {
+        "km2": 0.6,
+        "flat_lt3pct": 0.218,
+        "largest_flat_ha": 9.2,
+        "top_m": 58
+      }
+    ],
+    "round_grade_pct": 38.1,
+    "round_parts_8pct": [
+      0.599,
+      0.335,
+      0.006
+    ],
+    "crossing_pct": 26.1,
+    "crossing_xy_m": [
+      1864,
+      1240
+    ],
+    "crossing_saddle_m": 598,
+    "way_round_level": 0
+  },
+  "volcano": null,
+  "plateau_island_xy_m": [
+    5280,
+    5648
+  ],
+  "tombolos": 0,
+  "tombolos_xy_m": [],
+  "karst_islets_xy_m": [
+    4704,
+    3904
+  ],
+  "lagoon_island": false,
+  "coral_cays_xy_m": [
+    [
+      -4288,
+      -992
+    ],
+    [
+      5280,
+      -3200
+    ]
+  ],
+  "water_bodies": 1,
+  "edge_land_km2": 0.063,
+  "deep_harbours_xy_m": [
+    [
+      -3520,
+      4672
+    ],
+    [
+      5936,
+      -7328
+    ]
+  ],
+  "islets_layer_km2": 7.03,
+  "params": {
+    "isl_plateau_p": 1.0,
+    "isl_edge_wave": 1.0,
+    "isl_drown": 0.95,
+    "isl_other_area": 32000000.0,
+    "isl_outline": 0.15,
+    "isl_spine_off": 0.22,
+    "isl_hills_w_broad": 0.68,
+    "isl_u_spine": 0.0006,
+    "isl_plain_frac": 0.76,
+    "isl_frac_low": 0.58,
+    "isl_bench_w": 520.0,
+    "isl_pocket_q": 0.2,
+    "isl2_r_min": 1200.0,
+    "isl2_r_max": 2800.0,
+    "isl_plateau_area": 12000000.0,
+    "isl_plateau_r_min": 1100.0,
+    "isl_plateau_r_max": 2400.0,
+    "isl_ridge_open": 0,
+    "sat_n_min": 5,
+    "sat_n_max": 7,
+    "sat_r_min": 700.0,
+    "sat_r_max": 1350.0,
+    "sat_gap_min": 500.0,
+    "sat_gap_max": 3400.0,
+    "isl_channel_4m": 400.0,
+    "isl_channel_min": 500.0,
+    "tombolo_n": 0,
+    "reef_w_max": 220.0,
+    "reef_cover": 0.35,
+    "sea_shelf_w": 260.0,
+    "sea_shelf_d": 10.0
+  },
+  "biome_share": {
+    "0": 0.601,
+    "1": 0.053,
+    "2": 0.105,
+    "3": 0.211,
+    "4": 0.03
+  }
+}

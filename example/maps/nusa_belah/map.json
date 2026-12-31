@@ -1,0 +1,151 @@
+{
+  "name": "Nusa Belah",
+  "slug": "nusa_belah",
+  "description": "The Cloven Isles: a water-expedient South-East Asian archipelago whose main island is split by a sealed central ridge, surrounded by buildable satellite islands, a limestone tableland, wide shipping channels, zero dead zones, TF3 road-facing industry orientation, and graded building sites.",
+  "seed": 71,
+  "theme": "islands",
+  "climate": "tropical",
+  "game": {
+    "title": "Transport Fever 3",
+    "climate": "Tropical",
+    "economy": "Tropical",
+    "map_size": "Very Large 1:1",
+    "size_px": 4097,
+    "side_km": 16.384,
+    "import_settings": {
+      "Minimum Height": -60.0,
+      "Maximum Height": 640.0,
+      "Water Level": 0
+    },
+    "town_name_list": "Asia (suggested)"
+  },
+  "generator": {
+    "commit": "225fff4bc7b268ad010ad2469edd8fc78ed02665",
+    "dirty": false,
+    "backend": "GPU",
+    "environment": {
+      "python": "3.14.4",
+      "numpy": "2.5.3",
+      "scipy": "1.18.1",
+      "numba": "0.68.0",
+      "PIL": "12.3.0",
+      "cupy": "14.2.0"
+    },
+    "commands": [
+      ".venv\\Scripts\\python.exe tf3_terrain.py --theme islands --climate tropical --seed 71 --size 4097 --out out/package/nusa_belah/map --water 0.58 --set isl_plateau_p=1.0 isl_edge_wave=1.0 isl_drown=0.95 isl_other_area=32000000 isl_outline=0.15 isl_spine_off=0.22 isl_hills_w_broad=0.68 isl_u_spine=0.0006 isl_plain_frac=0.76 isl_frac_low=0.58 isl_bench_w=520 isl_pocket_q=0.2 isl2_r_min=1200 isl2_r_max=2800 isl_plateau_area=12000000 isl_plateau_r_min=1100 isl_plateau_r_max=2400 isl_ridge_open=0 sat_n_min=5 sat_n_max=7 sat_r_min=700 sat_r_max=1350 sat_gap_min=500 sat_gap_max=3400 isl_channel_4m=400 isl_channel_min=500 tombolo_n=0 reef_w_max=220 reef_cover=0.35 sea_shelf_w=260 sea_shelf_d=10.0",
+      ".venv\\Scripts\\python.exe tools/place_towns_industries.py --map out/package/nusa_belah/map --towns 20 --industries demand --seed 1 --gap-goal 2450 --fill-cap 12 --grade"
+    ],
+    "params_overridden": {
+      "isl_plateau_p": 1.0,
+      "isl_edge_wave": 1.0,
+      "isl_drown": 0.95,
+      "isl_other_area": 32000000.0,
+      "isl_outline": 0.15,
+      "isl_spine_off": 0.22,
+      "isl_hills_w_broad": 0.68,
+      "isl_u_spine": 0.0006,
+      "isl_plain_frac": 0.76,
+      "isl_frac_low": 0.58,
+      "isl_bench_w": 520.0,
+      "isl_pocket_q": 0.2,
+      "isl2_r_min": 1200.0,
+      "isl2_r_max": 2800.0,
+      "isl_plateau_area": 12000000.0,
+      "isl_plateau_r_min": 1100.0,
+      "isl_plateau_r_max": 2400.0,
+      "isl_ridge_open": 0,
+      "sat_n_min": 5,
+      "sat_n_max": 7,
+      "sat_r_min": 700.0,
+      "sat_r_max": 1350.0,
+      "sat_gap_min": 500.0,
+      "sat_gap_max": 3400.0,
+      "isl_channel_4m": 400.0,
+      "isl_channel_min": 500.0,
+      "tombolo_n": 0,
+      "reef_w_max": 220.0,
+      "reef_cover": 0.35,
+      "sea_shelf_w": 260.0,
+      "sea_shelf_d": 10.0
+    },
+    "placement_seed": 1,
+    "industries_mode": "demand",
+    "towns_cap": 20,
+    "grade": true,
+    "water": 0.58,
+    "gap_goal": 2450.0,
+    "fill_cap": 12
+  },
+  "hand_edited": false,
+  "terrain": {
+    "height_m": {
+      "min": -56.5,
+      "max": 632.6,
+      "land_median": 58.7
+    },
+    "land_fraction": 0.399,
+    "land_slope_share": {
+      "<3%": 0.248,
+      "<8%": 0.349,
+      ">40%": 0.464
+    },
+    "rivers": null,
+    "river_water_km2": null,
+    "deep_harbours_xy_m": [
+      [
+        -3520,
+        4672
+      ],
+      [
+        5936,
+        -7328
+      ]
+    ]
+  },
+  "placement": {
+    "towns": 12,
+    "towns_cap": 20,
+    "industries": 27,
+    "street_mst": "5/5 edges buildable + 6 sea links (ships)",
+    "industry_set": "farm 3, livestock_farm 1, forest 1, fishing_grounds 2, oil_platform 3, saw_mill 1, oil_refinery 1",
+    "town_needs": "fish x4, fuel x6, meat x4, planks x6, vegetables x4"
+  },
+  "files": {
+    "nusa_belah_heightmap.png": {
+      "sha256": "156fac0404d90d84c14c550dc238ad878846624ffe32d444309e578cfd69a414",
+      "bytes": 11838725,
+      "what": "16-bit heightmap: Map Editor > Terrain > import heightmap"
+    },
+    "nusa_belah_biomes.png": {
+      "sha256": "f3bfdb56e2577fe9e1f9a03347c3df60a3ba087f05a7596f4571303eb1ef6bc8",
+      "bytes": 234644,
+      "what": "biome image (5 tropical biomes, interval centres): Biomes tab"
+    },
+    "nusa_belah_islands.png": {
+      "sha256": "a7ed5048c8913433143151eac4af232e2f4de6464d2e25465bd84353f806c3aa",
+      "bytes": 40907,
+      "what": "islands layer mask: Biomes tab"
+    },
+    "nusa_belah_mountains.png": {
+      "sha256": "6057f33bc81c80c9601377b1b28a5b9431b7c3b63dc1dcc2805523f50b4d844a",
+      "bytes": 66141,
+      "what": "mountains layer mask: Biomes tab"
+    },
+    "nusa_belah_volcano.png": {
+      "sha256": "c438b3796160c6de9f06e49af28e2c8276fc2892c23865a22e8e6f16800329b6",
+      "bytes": 16362,
+      "what": "volcano layer mask (empty): Biomes tab"
+    },
+    "nusa_belah_towns_industries.lua": {
+      "sha256": "6b60278fb0f7a34af175344b6815c7271ca6fff2c4d938c1c9254323702cd595",
+      "bytes": 8823,
+      "what": "towns and starting industries: Towns & Industries import"
+    },
+    "nusa_belah_settings.json": {
+      "sha256": "c6834f9d6605fa5fb2012b4231a8942353ec0dca03d5889b279bbfce633d49bf",
+      "bytes": 5689,
+      "what": "import settings and terrain statistics from the generator"
+    }
+  },
+  "created": "2026-12-30"
+}

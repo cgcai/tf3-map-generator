@@ -21,10 +21,9 @@ chain with the others.
 **Status:** work in progress. See `GEMINI.md` (and `.agents/skills/`) for the design, workflows, and current state.
 
 **Ready-made maps:** [`example/maps`](example/maps/), featuring
-[Tulang Naga](example/maps/tulang_naga/) (South-East Asian islands, seed 3; Tropical, Very Large 1:1)
-plus earlier/incomplete maps under [`example/maps/incomplete`](example/maps/incomplete/)
-([Chaoshan Coast](example/maps/incomplete/chaoshan_coast/),
-[Bukit Meja](example/maps/incomplete/bukit_meja/)). `tools/package_map.py` regenerates and packages a map
+[Nusa Belah](example/maps/nusa_belah/) (water-expedient South-East Asian archipelago, seed 71)
+and [Tulang Naga](example/maps/tulang_naga/) (South-East Asian islands, seed 3), both Tropical,
+Very Large 1:1, with import steps. `tools/package_map.py` regenerates and packages a map
 from its seed and verifies a package byte for byte.
 
 ## Setup (Windows, project-local venv)

@@ -98,10 +98,19 @@ class TestPackageMap(unittest.TestCase):
             self.assertEqual(jres["industry_set"], "farm 4")
 
     def test_committed_example_maps_on_disk_integrity(self) -> None:
-        for rel in ("tulang_naga", "incomplete/chaoshan_coast", "incomplete/bukit_meja"):
-            dest = ROOT / "example" / "maps" / rel
+        for slug in ("nusa_belah", "tulang_naga"):
+            dest = ROOT / "example" / "maps" / slug
             meta = json.loads((dest / "map.json").read_text(encoding="utf-8"))
-            self.assertEqual(package_map.verify_on_disk(dest, meta), 0, msg=f"{rel} failed on-disk hash check")
+            self.assertEqual(package_map.verify_on_disk(dest, meta), 0, msg=f"{slug} failed on-disk hash check")
+
+    def test_package_map_parser_accepts_water_and_grade(self) -> None:
+        args = package_map.build_parser().parse_args(
+            ["--name", "Test", "--seed", "71", "--water", "0.58", "--grade", "--gap-goal", "2450", "--fill-cap", "12"]
+        )
+        self.assertEqual(args.water, 0.58)
+        self.assertTrue(args.grade)
+        self.assertEqual(args.gap_goal, 2450.0)
+        self.assertEqual(args.fill_cap, 12)
 
     def test_verify_handles_missing_or_corrupt_map_json(self) -> None:
         with tempfile.TemporaryDirectory() as td:

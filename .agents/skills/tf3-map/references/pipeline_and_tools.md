@@ -145,6 +145,5 @@ Extracts text files (`.lua`, `.tl`, `.mdl`, `.json`) from `.zip` archives in the
 
 ## Packaged Example Maps (No Hand Edits)
 
-- `example/maps/tulang_naga` — *Tulang Naga* (*Dragon's Spine*, `islands` seed 3, Very Large 1:1, Tropical economy, graded pads & TF3 road-facing orientation) — canonical mature reference map.
-- `example/maps/incomplete/bukit_meja` — *Bukit Meja* (*Table Hill*, `islands` seed 11, Very Large 1:1, Tropical; packaged at `76de8e9` before `tropic` economy switch).
-- `example/maps/incomplete/chaoshan_coast` — *Chaoshan Coast* (`ria_coast` seed 17, Very Large 1:1, Tropical, All industries, v12).
+- `example/maps/nusa_belah` — *Nusa Belah* (*The Cloven Isles*, `islands` seed 71, `--water 0.58`, Very Large 1:1, Tropical economy, sealed ridge, zero dead zones, graded pads & TF3 road-facing orientation).
+- `example/maps/tulang_naga` — *Tulang Naga* (*Dragon's Spine*, `islands` seed 3, Very Large 1:1, Tropical economy, graded pads & TF3 road-facing orientation).
