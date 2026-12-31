@@ -110,6 +110,7 @@ def generate(
     grade: bool = False,
     gap_goal: float | None = None,
     fill_cap: int | None = None,
+    water: float | None = None,
 ) -> tuple[Path, str, str, list[str], list[str]]:
     """Run the generator and placement tool; returns ``(prefix, glog, plog, gen, place)``."""
     work.mkdir(parents=True, exist_ok=True)
@@ -128,6 +129,8 @@ def generate(
         "--out",
         str(prefix),
     ]
+    if water is not None:
+        gen += ["--water", f"{water:g}"]
     if extra:
         gen += ["--set", *extra]
     if cpu:
@@ -234,6 +237,7 @@ def package(a: argparse.Namespace) -> None:
         grade=a.grade,
         gap_goal=a.gap_goal,
         fill_cap=a.fill_cap,
+        water=a.water,
     )
     dest.mkdir(parents=True, exist_ok=True)
     files: dict[str, dict[str, Any]] = {}
@@ -288,6 +292,7 @@ def package(a: argparse.Namespace) -> None:
             industries_mode=a.industries,
             towns_cap=a.towns,
             grade=a.grade,
+            **({} if a.water is None else {"water": a.water}),
             **({} if a.gap_goal is None else {"gap_goal": a.gap_goal}),
             **({} if a.fill_cap is None else {"fill_cap": a.fill_cap}),
         ),
@@ -486,6 +491,7 @@ def verify(path: str | os.PathLike[str]) -> int:
         grade=bool(g.get("grade", False)),
         gap_goal=g.get("gap_goal"),
         fill_cap=g.get("fill_cap"),
+        water=g.get("water"),
     )
     bad = disk_bad
     expected_prefix = f"{slug}_"
@@ -535,6 +541,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--theme", default=DEFAULT_THEME, help=f"generator theme (default {DEFAULT_THEME})")
     ap.add_argument("--climate", help="game climate (default: the theme's first)")
     ap.add_argument("--size", type=int, default=4097)
+    ap.add_argument("--water", type=float, default=None, help="override sea fraction (passed to tf3_terrain.py)")
     ap.add_argument("--towns", type=int, default=20)
     ap.add_argument("--industries", default="demand")
     ap.add_argument("--place-seed", type=int, default=1)
