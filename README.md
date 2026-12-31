@@ -18,7 +18,7 @@ coasts, reefs and landforms for the chosen **theme**:
 would really be, and on island maps every island gets a role in a supply
 chain with the others.
 
-**Status:** work in progress. See `CLAUDE.md` for the design and current state.
+**Status:** work in progress. See `GEMINI.md` (and `.agents/skills/`) for the design, workflows, and current state.
 
 **Ready-made maps:** [`example/maps`](example/maps/), e.g.
 [Chaoshan Coast](example/maps/chaoshan_coast/) (South China ria coast, seed 17),
