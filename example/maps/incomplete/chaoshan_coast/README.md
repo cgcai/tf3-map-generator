@@ -30,7 +30,7 @@ Nothing here is hand-edited; the files are the output of:
 .venv\Scripts\python.exe tools/place_towns_industries.py --map out/package/chaoshan_coast/map --towns 20 --industries demand --seed 1
 ```
 
-at commit `db1761f7f6` with the GPU backend (`python tools/package_map.py --verify example/maps/chaoshan_coast` checks the hashes in `map.json`). The GPU and CPU backends differ by under 0.1 m at a few pixels.
+at commit `db1761f7f6` with the GPU backend (`python tools/package_map.py --verify example/maps/incomplete/chaoshan_coast` checks the hashes in `map.json`). The GPU and CPU backends differ by under 0.1 m at a few pixels.
 
 ## Files
 

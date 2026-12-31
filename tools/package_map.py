@@ -4,8 +4,8 @@ import, under ``example/maps/<slug>/`` with a ``map.json`` (seed, command
 lines, generator commit, import settings, file hashes) and a README.
 
 Usage:
-  python tools/package_map.py --name "Chaoshan Coast" --seed 17 --towns 20 [--theme ria_coast]
-  python tools/package_map.py --verify example/maps/chaoshan_coast
+  python tools/package_map.py --name "Tulang Naga" --seed 3 --towns 20 --theme islands --grade
+  python tools/package_map.py --verify example/maps/tulang_naga
 
 The map is generated from scratch with the committed code (``tf3_terrain.py``,
 then ``tools/place_towns_industries.py``) into ``out/package/<slug>/``, so the
@@ -107,6 +107,9 @@ def generate(
     work: Path,
     *,
     summary_json: Path | None = None,
+    grade: bool = False,
+    gap_goal: float | None = None,
+    fill_cap: int | None = None,
 ) -> tuple[Path, str, str, list[str], list[str]]:
     """Run the generator and placement tool; returns ``(prefix, glog, plog, gen, place)``."""
     work.mkdir(parents=True, exist_ok=True)
@@ -141,6 +144,12 @@ def generate(
         "--seed",
         str(place_seed),
     ]
+    if gap_goal is not None:
+        place += ["--gap-goal", f"{gap_goal:g}"]
+    if fill_cap is not None:
+        place += ["--fill-cap", str(fill_cap)]
+    if grade:
+        place.append("--grade")
     if summary_json is not None:
         place += ["--summary-json", str(summary_json)]
     glog = run(gen, work / "generate.log")
@@ -222,6 +231,9 @@ def package(a: argparse.Namespace) -> None:
         a.cpu,
         work,
         summary_json=summary_path,
+        grade=a.grade,
+        gap_goal=a.gap_goal,
+        fill_cap=a.fill_cap,
     )
     dest.mkdir(parents=True, exist_ok=True)
     files: dict[str, dict[str, Any]] = {}
@@ -275,6 +287,9 @@ def package(a: argparse.Namespace) -> None:
             placement_seed=a.place_seed,
             industries_mode=a.industries,
             towns_cap=a.towns,
+            grade=a.grade,
+            **({} if a.gap_goal is None else {"gap_goal": a.gap_goal}),
+            **({} if a.fill_cap is None else {"fill_cap": a.fill_cap}),
         ),
         hand_edited=False,
         terrain=dict(
@@ -326,8 +341,10 @@ def write_readme(dest: Path, m: Mapping[str, Any]) -> None:
         import_steps.append(f"{step_no}. Biomes tab: `{slug}_biomes` as the biome image{layer_str}")
         step_no += 1
     import_steps.append(
-        f"{step_no}. Towns & Industries: import `{slug}_towns_industries`. Then Main Street Connections, Generate, "
-        "and save the map."
+        f"{step_no}. Towns & Industries: select `{slug}_towns_industries`, wait for the right-hand preview to update, "
+        "click **Import**, wait for it to finish, then click **Import a second time** (`Keep Towns = No`, "
+        "`Keep Industries = No`) so industries spawn after the imported towns exist and inherit "
+        "`<nearest town> <type>` names. Then open Main Street Connections, click **Generate**, and save the map."
     )
 
     lines = [
@@ -379,31 +396,42 @@ def write_readme(dest: Path, m: Mapping[str, Any]) -> None:
 def write_index() -> None:
     """Regenerate ``example/maps/README.md`` from all packaged ``map.json`` files."""
     base = ROOT / "example" / "maps"
-    rows = []
-    for mj in sorted(base.glob("*/map.json")):
-        m = json.loads(mj.read_text(encoding="utf-8"))
-        rows.append(
-            f"| [{m['name']}]({m['slug']}/) | {m['seed']} | {m['game']['climate']}, "
-            f"{m['game']['map_size']} | {m['description']} |"
-        )
-    (base / "README.md").write_text(
-        "\n".join(
-            [
-                "# Example maps",
-                "",
-                "Packaged maps from this generator, ready to import into the Transport Fever 3 Map Editor. "
-                "Each folder has the heightmap, biome masks, towns and industries, a `map.json` with the seed "
-                "and the exact commands, and a README with the import steps. Made with `tools/package_map.py`.",
-                "",
-                "| Map | Seed | Format | |",
-                "|---|---|---|---|",
-                *rows,
-                "",
-            ]
-        ),
-        encoding="utf-8",
-        newline="\n",
-    )
+
+    def map_rows(pattern: str, prefix: str = "") -> list[str]:
+        out: list[str] = []
+        for mj in sorted(base.glob(pattern)):
+            m = json.loads(mj.read_text(encoding="utf-8"))
+            out.append(
+                f"| [{m['name']}]({prefix}{m['slug']}/) | {m['seed']} | {m['game']['climate']}, "
+                f"{m['game']['map_size']} | {m['description']} |"
+            )
+        return out
+
+    lines = [
+        "# Example maps",
+        "",
+        "Packaged maps from this generator, ready to import into the Transport Fever 3 Map Editor. "
+        "Each folder has the heightmap, biome masks, towns and industries, a `map.json` with the seed "
+        "and the exact commands, and a README with the import steps. Made with `tools/package_map.py`.",
+        "",
+        "| Map | Seed | Format | |",
+        "|---|---|---|---|",
+        *map_rows("*/map.json"),
+    ]
+    inc = map_rows("incomplete/*/map.json", "incomplete/")
+    if inc:
+        lines += [
+            "",
+            "## Incomplete",
+            "",
+            "Earlier or work-in-progress maps kept under `incomplete/`:",
+            "",
+            "| Map | Seed | Format | |",
+            "|---|---|---|---|",
+            *inc,
+        ]
+    lines.append("")
+    (base / "README.md").write_text("\n".join(lines), encoding="utf-8", newline="\n")
 
 
 def verify_on_disk(dest: Path, m: Mapping[str, Any]) -> int:
@@ -455,6 +483,9 @@ def verify(path: str | os.PathLike[str]) -> int:
         [f"{k}={v}" for k, v in g["params_overridden"].items()],
         g["backend"] == "CPU",
         work,
+        grade=bool(g.get("grade", False)),
+        gap_goal=g.get("gap_goal"),
+        fill_cap=g.get("fill_cap"),
     )
     bad = disk_bad
     expected_prefix = f"{slug}_"
@@ -507,6 +538,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--towns", type=int, default=20)
     ap.add_argument("--industries", default="demand")
     ap.add_argument("--place-seed", type=int, default=1)
+    ap.add_argument("--grade", action="store_true", help="grade steep industry pads and town spurs on the heightmap")
+    ap.add_argument("--gap-goal", type=float, default=None, help="override dead-zone gap goal (m) for placement")
+    ap.add_argument("--fill-cap", type=int, default=None, help="override dead-zone fill cap for placement")
     ap.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE")
     ap.add_argument("--cpu", action="store_true")
     ap.add_argument("--verify", metavar="DIR", help="regenerate a packaged map and compare hashes")

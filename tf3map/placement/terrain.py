@@ -33,6 +33,7 @@ from .config import (
     WATER,
 )
 from .economy import INDUSTRIES
+from .geometry import FIELD_PLOTS, FIELD_TAGS, has_dry_field_orientation, ind_dry_radius
 from .grid import Cell, blur, conv_same, disk_kernel, dist_to, edt, window
 from .kernels import _accum, _dijkstra, _drain, _flood
 
@@ -577,6 +578,18 @@ def site_check(
         bad.append(f"footprint only {st['dry'] * 100:.0f}% dry")
     if core and T.stats(x, y, core[0])["slope"] > core[1]:
         bad.append(f"core steeper than {core[1]:.2f}")
+    # Exact TF3 building-pad + street + skirt dry clearance on the 4 m heightmap
+    r_pad = ind_dry_radius(kind) - 10.0
+    st_pad = T.stats(x, y, r_pad)
+    if st_pad["wet"] > 0.0:
+        bad.append(f"building/skirt envelope hits water within {r_pad:.0f} m ({st_pad['wet'] * 100:.1f}% wet)")
+    if kind in FIELD_PLOTS:
+        if not has_dry_field_orientation(T, kind, x, y):
+            bad.append("no orientation keeps all TF3 field plots dry (>= 0.8 m)")
+    elif kind in FIELD_TAGS:
+        st_fld = T.stats(x, y, 175.0)
+        if st_fld["dry"] < 0.85:
+            bad.append(f"field zone only {st_fld['dry'] * 100:.0f}% dry within 175 m")
     if site == "plateau" and st["rise"] < PLATEAU["rise"][0] - 10:
         bad.append(f"only {st['rise']:.0f} m above the lowland")
     if not st["main"] and site != "island":          # island sites ship by water

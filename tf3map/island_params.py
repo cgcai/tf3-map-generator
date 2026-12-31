@@ -15,6 +15,7 @@ _ISLAND_PARAMS: dict[str, float | int] = {
     # paleo layout (before the sea-level rise)
     "isl_edge_margin": 750.0,   # paleo land keeps this far from the map edges (m); the sea is on all four
     "isl_edge_keep": 600.0,     # every island, cay and karst islet keeps this far (m) from the map edges
+    "isl_edge_wave": 0.0,       # >0: unclipped multi-scale wavy edge trim (avoids straight ruler-cut shores)
     "isl_aspect_min": 1.5,      # main island length / width ...
     "isl_aspect_max": 2.2, 
     "isl_se_min": 2.0,          # outline: superellipse exponent (2 = ellipse; higher fills the map better)

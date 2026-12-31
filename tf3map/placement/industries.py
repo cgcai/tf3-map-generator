@@ -22,14 +22,26 @@ from .config import (
     IND_GAP,
     LEVELS,
     MESA,
+    MST_ROAD_FIELD_GAP,
+    MST_ROAD_GAP,
     PLATEAU,
     RANGE,
     TOWN_GAP,
 )
 from .economy import INDUSTRIES
+from .geometry import (
+    FIELD_MAX_R,
+    FIELD_PLOTS,
+    FIELD_TAGS,
+    IND_GEOM,
+    field_plot_water_stats,
+    ind_dry_radius,
+    sample_hf,
+    wrap_pi,
+)
 from .grid import Cell, block, cdist, dist_to, edt, gauss, log, pick, seg_dist, smooth_noise, window
 from .names import name_industries
-from .routing import Router, units
+from .routing import Router, mst_checks, units
 from .rules import RULES, chain_w, rule_plateau, zone_weight
 from .terrain import Terrain, site_check
 
@@ -111,6 +123,8 @@ class Placer:
         self._links: dict[tuple[tuple[Cell, ...], tuple[Cell, ...]], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
         self._rules: dict[tuple[str, int, str], np.ndarray] = {}
         self._town_fields: dict[tuple[Cell, ...], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+        self._mst_fields: dict[tuple[Cell, ...], np.ndarray] = {}
+        self._angle_cache: dict[tuple[str, int, int, str, int, bool], float] = {}
         self.placed: dict[str, list[PlacedEntry]] = {k: [] for k in INDUSTRIES}
         self.corr: list[tuple[Cell, Cell]] = []        # (industry cell, town cell)
         self.unplaced: list[tuple[str, int, str]] = []
@@ -118,6 +132,8 @@ class Placer:
         self.fill_extra: int = 0
         self.cover_pull: bool = False
         self.fill_cap: int | None = None
+        self.gap_goal: float | None = None
+        self.dead_fill_cap: int | None = None
         self.stand_in_ok: bool = False                 # economy stand-ins only where primary failed
         self.rule_override: dict[str, str] = {}        # tag -> terrain rule name instead of its own
         self.ship_land: np.ndarray | None = None       # extra land for ship-served (island) sites
@@ -126,6 +142,7 @@ class Placer:
         self.town_len: np.ndarray = np.empty(0)
         self.town_src: np.ndarray = np.empty(0)
         self.approach: np.ndarray = np.empty(0)
+        self.mst_d: np.ndarray = np.empty(0)
         self.big: np.ndarray = np.empty(0)
         self.set_towns(towns)
 
@@ -145,6 +162,13 @@ class Placer:
         self.town_src = np.where(src >= 0, src, -1)
         straight = np.hypot(ii - si, jj - sj) * DX
         self.approach = np.isfinite(L) & (L <= APPROACH[0] * straight + APPROACH[1])
+        # Distance (m) from passing town-to-town street MST road corridors so no
+        # land industry (or its fields) can spawn across a town road bottleneck.
+        if key not in self._mst_fields:
+            _, res = mst_checks(T, R, [t["ij"] for t in towns])
+            mst_cells = [c for r in res if not r.get("sea") and r["ok"] for c in r["path"]]
+            self._mst_fields[key] = dist_to(mst_cells, T.h.shape)
+        self.mst_d = self._mst_fields[key]
         big = np.zeros(T.h.shape)
         for t in towns:
             sl, d2 = window(T.h.shape, *t["ij"], int(3600 / DX))
@@ -176,11 +200,14 @@ class Placer:
     ) -> np.ndarray:
         """Apply hard masks: landmass, shore/edge gaps, towns, and already-placed industries."""
         T, spec = self.T, INDUSTRIES[tag]
+        d_wmin = ind_dry_radius(tag)
         if site == "island":
             isl = T.islands if self.ship_land is None else T.islands | self.ship_land
-            score[~isl | (T.d_water < 60) | (T.d_edge < EDGE_GAP)] = -np.inf
+            score[~isl | (T.d_water < d_wmin) | (T.d_edge < EDGE_GAP)] = -np.inf
         elif not spec["water"]:
-            score[~T.main | (T.d_water < 60) | (T.d_edge < EDGE_GAP)] = -np.inf
+            d_w_req = (FIELD_MAX_R[tag] + 10.0) if (tag in FIELD_MAX_R and lv < 2) else d_wmin
+            mst_gap = (MST_ROAD_FIELD_GAP if tag in FIELD_TAGS else MST_ROAD_GAP) * (0.82 if lv >= 3 else 1.0)
+            score[~T.main | (T.d_water < d_w_req) | (T.d_edge < EDGE_GAP) | (self.mst_d < mst_gap)] = -np.inf
         score[T.d_edge < 400] = -np.inf
         gap_t = FAR_GAP if spec["town"] == "far" and lv < 2 else 0.0
         for t in self.towns:                 # bigger towns grow further
@@ -625,6 +652,235 @@ def pull_inputs(T: Terrain, P: Placer) -> None:
                     P.restore_placed(mtag, k, old, corr)
 
 
+def _road_approach_azimuth(T: Terrain, R: Router | None, P: Placer, i: int, j: int, site: str) -> float:
+    """World azimuth (rad, +x=E, +y=N) of the buildable road leaving ``(i, j)``
+    toward its nearest town (or nearest shore landing for island sites).
+    Blends the immediate pocket/valley exit (~120 m) with the mid-field
+    direction (~240 m) so sites tucked behind a spur aim down the true exit."""
+    wx0, wy0 = T.xy(i, j)
+
+    def _path_az(path: Sequence[Cell], d_near: float, d_mid: float) -> float | None:
+        u_near: tuple[float, float] | None = None
+        u_mid: tuple[float, float] | None = None
+        for ci, cj in path[1:]:
+            wx1, wy1 = T.xy(ci, cj)
+            d = math.hypot(wx1 - wx0, wy1 - wy0)
+            if u_near is None and d >= d_near:
+                u_near = ((wx1 - wx0) / d, (wy1 - wy0) / d)
+            if u_mid is None and d >= d_mid:
+                u_mid = ((wx1 - wx0) / d, (wy1 - wy0) / d)
+                break
+        if u_near is not None and u_mid is not None:
+            bx = 0.65 * u_near[0] + 0.35 * u_mid[0]
+            by = 0.65 * u_near[1] + 0.35 * u_mid[1]
+            if math.hypot(bx, by) > 1e-4:
+                return math.atan2(by, bx)
+        if u_near is not None:
+            return math.atan2(u_near[1], u_near[0])
+        wx1, wy1 = T.xy(*path[-1])
+        if math.hypot(wx1 - wx0, wy1 - wy0) > 1.0:
+            return math.atan2(wy1 - wy0, wx1 - wx0)
+        return None
+
+    if site != "island" and P.town_src[i, j] >= 0:
+        tgt = divmod(int(P.town_src[i, j]), T.nc)
+        if R is not None:
+            rt = R.route((i, j), tgt)
+            if rt["path"] and len(rt["path"]) >= 2:
+                az = _path_az(rt["path"], 120.0, 240.0)
+                if az is not None:
+                    return az
+        wx1, wy1 = T.xy(*tgt)
+        return math.atan2(wy1 - wy0, wx1 - wx0)
+    if R is not None:
+        sl, _ = window(T.h.shape, i, j, int(2000 / DX))
+        sh = np.argwhere(R.shore[sl])
+        if len(sh):
+            i0, j0 = sl[0].start, sl[1].start
+            best_c = min(
+                ((int(i0 + ri), int(j0 + rj)) for ri, rj in sh),
+                key=lambda c: math.hypot(c[0] - i, c[1] - j),
+            )
+            rt = R.route((i, j), best_c)
+            if rt["path"] and len(rt["path"]) >= 2:
+                az = _path_az(rt["path"], 110.0, 200.0)
+                if az is not None:
+                    return az
+            wx1, wy1 = T.xy(*best_c)
+            return math.atan2(wy1 - wy0, wx1 - wx0)
+    gx, gy = float(T.gx[i, j]), float(T.gy[i, j])
+    if math.hypot(gx, gy) > 1e-4:
+        return math.atan2(-gy, -gx)
+    return 0.0
+
+
+def orient_industry(
+    T: Terrain,
+    R: Router | None,
+    P: Placer,
+    tag: str,
+    i: int,
+    j: int,
+    site: str,
+    rng: np.random.Generator,
+) -> float:
+    """Choose TF3 rotation angle (rad, ``mat4.rotZ``) in ``[-pi, pi)`` for an industry
+    using its exact game road-entrance / cross-street / dock geometry from ``IND_GEOM``."""
+    geom = IND_GEOM.get(tag)
+    wx0, wy0 = T.xy(i, j)
+    if geom is None:
+        return contour_angle(float(T.gx[i, j]), float(T.gy[i, j]), rng)
+
+    if geom.get("water"):
+        targets: list[tuple[float, float]] = []
+        if tag == "oil_platform" and P.placed.get("oil_refinery"):
+            targets = [T.xy(pi, pj) for pi, pj, *_ in P.placed["oil_refinery"]]
+        if not targets and P.towns:
+            targets = [(float(t["x"]), float(t["y"])) for t in P.towns]
+        tx, ty = min(targets, key=lambda p: math.hypot(p[0] - wx0, p[1] - wy0)) if targets else (0.0, 0.0)
+        tgt_az = math.atan2(ty - wy0, tx - wx0)
+        dx0, dy0 = geom["dock"]
+        rx0, ry0 = geom["runway"]
+        best_a, best_cost = 0.0, 1e18
+        for k in range(36):
+            a = -math.pi + (k + 0.5) * (2.0 * math.pi / 36.0)
+            ca, sa = math.cos(a), math.sin(a)
+            dw_x, dw_y = dx0 * ca - dy0 * sa, dx0 * sa + dy0 * ca
+            rw_x, rw_y = rx0 * ca - ry0 * sa, rx0 * sa + ry0 * ca
+            water_pen = 0.0
+            for s_m in (-260, -180, -100, 0, 100, 180, 260):
+                h = sample_hf(T, wx0 + dw_x + s_m * rw_x, wy0 + dw_y + s_m * rw_y)
+                if h > -2.0:
+                    water_pen += 500.0 + 100.0 * (h + 2.0)
+            dock_az = math.atan2(dw_y, dw_x) if math.hypot(dw_x, dw_y) > 1.0 else a
+            da = abs(wrap_pi(dock_az - tgt_az))
+            cost = water_pen + 10.0 * (da / math.pi)
+            if cost < best_cost:
+                best_cost, best_a = cost, a
+        return wrap_pi(best_a)
+
+    theta_road = _road_approach_azimuth(T, R, P, i, j, site)
+    x0, x1, y0, y1 = geom["eq"]
+    ex, ey = geom["ent"]
+    cx0, cx1 = geom["cross_x"]
+    has_cross = (cx1 - cx0) > 10.0
+    h0 = sample_hf(T, wx0, wy0)
+
+    pad_xs = np.linspace(x0 - 35.0, x1 + 35.0, 5)
+    pad_ys = np.linspace(y0 - 35.0, y1 + 35.0, 5)
+    pad_pts = [(float(lx), float(ly)) for lx in pad_xs for ly in pad_ys]
+    cross_pts = [(float(lx), float(ey)) for lx in np.linspace(cx0, cx1, 9)]
+    has_field_plots = tag in FIELD_PLOTS
+    field_pts = (
+        [(float(lx), float(ly)) for lx in (-160, -80, 0, 80, 160) for ly in (-160, -80, 80, 160)]
+        if (tag in FIELD_TAGS and not has_field_plots)
+        else ()
+    )
+
+    cands = [
+        wrap_pi(theta_road),
+        wrap_pi(theta_road + math.pi),
+        wrap_pi(theta_road + math.pi / 2.0),
+    ]
+    cands += [wrap_pi(-math.pi + k * (2.0 * math.pi / 72.0)) for k in range(72)]
+
+    best_a, best_cost = cands[0], 1e18
+    for a in cands:
+        ca, sa = math.cos(a), math.sin(a)
+
+        def samp(lx: float, ly: float, _ca: float = ca, _sa: float = sa) -> float:
+            return sample_hf(T, wx0 + lx * _ca - ly * _sa, wy0 + lx * _sa + ly * _ca)
+
+        stub_az = wrap_pi(a - math.pi / 2.0)
+        da_front = abs(wrap_pi(stub_az - theta_road))
+        da_px = abs(wrap_pi(a - theta_road))
+        da_mx = abs(wrap_pi(a + math.pi - theta_road))
+        da_cross = min(da_px, da_mx)
+
+        h_pad = [samp(lx, ly) for lx, ly in pad_pts]
+        h_cr = [samp(lx, ly) for lx, ly in cross_pts]
+        h_ent = samp(ex, ey)
+        h_ex25 = samp(ex, ey - 25.0)
+        h_ex65 = samp(ex, ey - 65.0)
+        h_ex110 = samp(ex, ey - 110.0)
+        h_exL = samp(ex - 28.0, ey - 75.0)
+        h_exR = samp(ex + 28.0, ey - 75.0)
+        h_back = samp(0.0, y1 + 40.0)
+
+        h_pad_min, h_pad_max = min(h_pad), max(h_pad)
+        h_cr_min, h_cr_max = min(h_cr), max(h_cr)
+        pad_dh = h_pad_max - h_pad_min
+        cross_dh = h_cr_max - h_cr_min
+        exit_grade = max(
+            abs(h_ex25 - h_ent) / 25.0,
+            abs(h_ex65 - h_ent) / 65.0,
+            max(0.0, h_ex110 - h_ent) / 110.0,
+            max(0.0, (h_ent - h_ex110) / 110.0 - 0.12),
+        )
+        fan_up = max(0.0, max(h_ex65, h_ex110, h_exL, h_exR) - h_ent)
+
+        cost = 0.0
+        if h_pad_min < 1.2:
+            cost += 1200.0 + 120.0 * (1.2 - h_pad_min)
+        if h_cr_min < 1.2:
+            cost += 1400.0 + 120.0 * (1.2 - h_cr_min)
+        if min(h_ex25, h_ex65) < 1.2:
+            cost += 1400.0 + 120.0 * (1.2 - min(h_ex25, h_ex65))
+        if has_field_plots:
+            n_wet, n_straddle = field_plot_water_stats(T, tag, wx0, wy0, a)
+            cost += 3000.0 * n_straddle + 600.0 * n_wet
+        elif field_pts:
+            wet_f = sum(samp(lx, ly) < 0.8 for lx, ly in field_pts)
+            cost += 18.0 * wet_f
+
+        if has_cross:
+            h_c0, h_c1 = h_cr[0], h_cr[-1]
+            h_c0_30, h_c0_70, h_c0_105 = samp(cx0 - 30.0, ey), samp(cx0 - 70.0, ey), samp(cx0 - 105.0, ey)
+            h_c1_30, h_c1_70, h_c1_105 = samp(cx1 + 30.0, ey), samp(cx1 + 70.0, ey), samp(cx1 + 105.0, ey)
+            if min(h_c0_30, h_c1_30) < 1.2:
+                cost += 1200.0 + 120.0 * (1.2 - min(h_c0_30, h_c1_30))
+            g_c0 = max(
+                abs(h_c0_30 - h_c0) / 30.0,
+                abs(h_c0_70 - h_c0) / 70.0,
+                max(0.0, h_c0_105 - h_c0) / 105.0,
+            )
+            g_c1 = max(
+                abs(h_c1_30 - h_c1) / 30.0,
+                abs(h_c1_70 - h_c1) / 70.0,
+                max(0.0, h_c1_105 - h_c1) / 105.0,
+            )
+            g_road_end, g_other_end = (g_c1, g_c0) if da_px <= da_mx else (g_c0, g_c1)
+            if g_road_end > 0.12:
+                cost += 380.0 * (g_road_end - 0.12)
+            if g_other_end > 0.18:
+                cost += 25.0 * min(g_other_end - 0.18, 0.12)
+            if min(g_c0, g_c1) > 0.12:
+                cost += 420.0 * (min(g_c0, g_c1) - 0.12)
+
+        if exit_grade > 0.13:
+            cost += 260.0 * (exit_grade - 0.13)
+        if fan_up > 4.0:
+            cost += 4.5 * (fan_up - 4.0)
+
+        da_eff = da_cross if has_cross else da_front
+        cost += 36.0 * (da_eff / math.pi)
+        if has_cross and da_cross > 1.0:
+            cost += 45.0 * (da_cross - 1.0)
+        if da_front > 1.75:
+            cost += 65.0 * (da_front - 1.75)
+
+        cost += 0.25 * cross_dh + 0.25 * abs(h_ent - h0) + 0.05 * pad_dh
+        if pad_dh > 4.0 or abs(h_back - h_ent) > 3.0:
+            if h_ent > h0:
+                cost += 0.80 * (h_ent - h0)
+            if h_ent > h_back:
+                cost += 1.80 * (h_ent - h_back)
+
+        if cost < best_cost:
+            best_cost, best_a = cost, a
+    return wrap_pi(best_a)
+
+
 def contour_angle(gx: float, gy: float, rng: np.random.Generator, eps: float = 0.004) -> float:
     """Angle in ``(-pi/2, pi/2]`` of the contour through a point, random where level."""
     if math.hypot(gx, gy) < eps:
@@ -633,18 +889,31 @@ def contour_angle(gx: float, gy: float, rng: np.random.Generator, eps: float = 0
     return (a + math.pi / 2) % math.pi - math.pi / 2
 
 
-def industry_list(T: Terrain, P: Placer, rng: np.random.Generator) -> list[dict[str, Any]]:
+def industry_list(
+    T: Terrain,
+    P: Placer,
+    rng: np.random.Generator,
+    R: Router | None = None,
+    legacy_angles: bool = False,
+) -> list[dict[str, Any]]:
     """Materialise placed industries with angles, map coordinates, and suggested names."""
     out: list[dict[str, Any]] = []
+    cache = P._angle_cache
     for tag in INDUSTRIES:
         spec = INDUSTRIES[tag]
         for i, j, lv, site in P.placed[tag]:
-            if spec["water"]:
-                a = float(rng.uniform(-math.pi / 2, math.pi / 2))
-            elif spec["rule"] == "coastal_plant":
-                a = contour_angle(float(T.cx[i, j]), float(T.cy[i, j]), rng, 1e-4)   # along the coast
+            if legacy_angles:
+                if spec["water"]:
+                    a = float(rng.uniform(-math.pi / 2, math.pi / 2))
+                elif spec["rule"] == "coastal_plant":
+                    a = contour_angle(float(T.cx[i, j]), float(T.cy[i, j]), rng, 1e-4)   # along the coast
+                else:
+                    a = contour_angle(float(T.gx[i, j]), float(T.gy[i, j]), rng)
             else:
-                a = contour_angle(float(T.gx[i, j]), float(T.gy[i, j]), rng)
+                key = (tag, i, j, site, int(P.town_src[i, j]) if not spec["water"] else -1, R is not None)
+                if key not in cache:
+                    cache[key] = orient_industry(T, R, P, tag, i, j, site, rng)
+                a = cache[key]
             x, y = T.xy(i, j)
             src = int(P.town_src[i, j]) if not spec["water"] else -1
             out.append(dict(tag=tag, ij=(i, j), x=x, y=y, angle=a, level=lv, site=site, town_src=src))

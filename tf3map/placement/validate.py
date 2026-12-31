@@ -8,7 +8,19 @@ from typing import Any
 import numpy as np
 
 from .chains import CrossLink, cross_links
-from .config import BRIDGE, CHAIN_FLAG, DX, HARBOUR_GAP, IND_GAP, ROUTE, SITES, TOWN, ZONE_NAMES
+from .config import (
+    BRIDGE,
+    CHAIN_FLAG,
+    DX,
+    HARBOUR_GAP,
+    IND_GAP,
+    MST_ROAD_FIELD_GAP,
+    MST_ROAD_GAP,
+    ROUTE,
+    SITES,
+    TOWN,
+    ZONE_NAMES,
+)
 from .economy import (
     DEMAND_K,
     ECONOMY_HIDDEN,
@@ -19,7 +31,8 @@ from .economy import (
     can_spawn,
     count_by_tag,
 )
-from .grid import log
+from .geometry import FIELD_PLOTS, FIELD_TAGS, field_plot_water_stats, wrap_pi
+from .grid import dist_to, log
 from .industries import town_gap
 from .regions import region_of
 from .routing import Router, mst_split
@@ -63,6 +76,10 @@ def validate(
         errors += [f"town {t['name']} ({t['x']}, {t['y']}): {b}" for b in bad]
     for it in industries:
         st, bad = site_check(T, it["x"], it["y"], it["tag"], it["site"])
+        if it["tag"] in FIELD_PLOTS:
+            n_wet_f, n_strad_f = field_plot_water_stats(T, it["tag"], it["x"], it["y"], it["angle"])
+            if n_strad_f > 0 or n_wet_f > 0:
+                bad.append(f"{n_wet_f} TF3 field plot(s) touch water/surf ({n_strad_f} straddling shoreline)")
         kind = it["tag"] + (" plateau" if it["site"] == "plateau" else "")
         rows.append(dict(st, kind=kind, level=it["level"]))
         errors += [f"{kind} ({it['x']}, {it['y']}): {b}" for b in bad]
@@ -81,11 +98,21 @@ def validate(
             vil = bool({"village", "village_r"} & {towns[a].get("check"), towns[b].get("check")})
             if dd < (TOWN["village"]["spacing"] if vil else TOWN["min_spacing"]) - DX:
                 errors.append(f"towns {towns[a]['name']} and {towns[b]['name']} only {dd:.0f} m apart")
+    mst_cells = [c for r in res if not r.get("sea") and r["ok"] for c in r["path"]]
+    mst_d = dist_to(mst_cells, T.h.shape) if mst_cells else None
     for it in industries:
         for t in towns:
             dd = math.dist((it["x"], it["y"]), (t["x"], t["y"]))
             if dd < town_gap(t, it["tag"]) - 2 * DX:
                 errors.append(f"{it['tag']} only {dd:.0f} m from {t['name']} (size {sum(t['size']) / 3:.1f})")
+        if mst_d is not None and not INDUSTRIES[it["tag"]]["water"] and it["site"] != "island":
+            dm = float(mst_d[it["ij"]])
+            lim = MST_ROAD_FIELD_GAP if it["tag"] in FIELD_TAGS else MST_ROAD_GAP
+            hard = 240.0 if it["tag"] in FIELD_TAGS else 160.0
+            if dm < hard - DX:
+                errors.append(f"{it['tag']} ({it['x']}, {it['y']}) only {dm:.0f} m from a passing town MST road")
+            elif dm < lim - DX:
+                warns.append(f"{it['tag']} ({it['x']}, {it['y']}) close ({dm:.0f} m) to a passing town MST road")
         if INDUSTRIES[it["tag"]]["water"] and T.harbours:
             if float(T.d_harbour[T.cell(it["x"], it["y"])]) < HARBOUR_GAP - DX:
                 errors.append(f"{it['tag']} ({it['x']}, {it['y']}) in the deep harbour basin")
@@ -211,13 +238,22 @@ def log_demand(
 
 
 def log_names(industries: Sequence[Mapping[str, Any]]) -> None:
-    """Log suggested industry names and coordinates."""
+    """Log suggested industry names, coordinates, and street-entrance azimuths."""
     log(
-        '\nindustry names: the game names industries itself ("<name-list town> <type>"); the import has no '
-        "name field. Suggested names after the nearest town, to rename them in the industry window:"
+        "\nindustry names: map_editor.tl's Industry record has no name field (position, angle, onWater, fileName, "
+        "tag) and Import calls makeIndustries() BEFORE makeTowns() (map_editor.tl L1901/L1905). On a fresh map, "
+        "click Import ONCE, wait for it to finish, then click Import a SECOND time (Keep Towns=No, Keep "
+        "Industries=No) so industries spawn after the imported towns exist and inherit '<nearest town> <type>'. "
+        "Suggested names & street-entrance azimuths:"
     )
     for it in industries:
-        log(f"  {it.get('name', it['tag']):<34} {it['tag']:<17} ({it['x']}, {it['y']})")
+        a = float(it["angle"])
+        if INDUSTRIES[it["tag"]]["water"]:
+            dir_s = f"ang {math.degrees(a):+6.1f}d (water)"
+        else:
+            out_d = math.degrees(wrap_pi(a - math.pi / 2.0))
+            dir_s = f"ang {math.degrees(a):+6.1f}d, road out {out_d:+6.1f}d"
+        log(f"  {it.get('name', it['tag']):<34} {it['tag']:<17} ({it['x']}, {it['y']})  {dir_s}")
 
 
 def log_mst(

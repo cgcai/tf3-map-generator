@@ -16,13 +16,14 @@ CLI entrypoints stay stable across branches (`tf3_terrain.py`, `tools/contact_sh
 - `layout.py`, `evolve.py`, `coast.py`, `rivers.py`, `landforms.py` (Danxia mesas,
   tower karst, karst islands), `biomes.py`, `kernels.py` (numba), `noise.py`,
   `render.py`, `xp.py` (optional CuPy GPU backend).
-- Shared stages & pipelines: `pipeline.py` (or `stages.py` + `ria_coast.py` on
-  refactored branches) providing `raise_relief`, `valley_floors`, `fine_incision`,
-  `slope_cap`, `export`.
-- Islands implementation: `islands.py` + `island_params.py` (or `tf3map/islands/`
-  subpackage on refactored branches).
-- Placement implementation: `tools/place_towns_industries.py` (or `tf3map/placement/`
-  subpackage with thin CLI shim on refactored branches).
+- Shared stages & pipelines: `stages.py` (`init_run`, `raise_relief`,
+  `valley_floors`, `fine_incision`, `slope_cap`, `export`), `ria_coast.py`
+  (`generate_ria_coast`), with `pipeline.py` as a compatibility facade.
+- Islands implementation: `tf3map/islands/` (11-module acyclic subpackage +
+  `island_params.py` with `MappingProxyType` immutable defaults).
+- Placement implementation: `tf3map/placement/` (21-module acyclic DAG including
+  `geometry.py` and `grading.py`), with `tools/place_towns_industries.py` as a
+  thin CLI shim.
 - Every `*_settings.json` records `theme`, `climate`, and `import_settings`
   (`"Minimum Height"`, `"Maximum Height"`, `"Water Level"`).
 
@@ -144,6 +145,6 @@ Extracts text files (`.lua`, `.tl`, `.mdl`, `.json`) from `.zip` archives in the
 
 ## Packaged Example Maps (No Hand Edits)
 
-- `example/maps/tulang_naga` — *Tulang Naga* (*Dragon's Spine*, `islands` seed 3, Very Large 1:1, Tropical economy, 11 settlements) — canonical mature reference map.
-- `example/maps/bukit_meja` — *Bukit Meja* (*Table Hill*, `islands` seed 11, Very Large 1:1, Tropical; note: packaged at `76de8e9` before `tropic` economy switch—marked incomplete in `build_tf3_map`).
-- `example/maps/chaoshan_coast` — *Chaoshan Coast* (`ria_coast` seed 17, Very Large 1:1, Tropical, All industries, v12—marked incomplete in `build_tf3_map`).
+- `example/maps/tulang_naga` — *Tulang Naga* (*Dragon's Spine*, `islands` seed 3, Very Large 1:1, Tropical economy, graded pads & TF3 road-facing orientation) — canonical mature reference map.
+- `example/maps/incomplete/bukit_meja` — *Bukit Meja* (*Table Hill*, `islands` seed 11, Very Large 1:1, Tropical; packaged at `76de8e9` before `tropic` economy switch).
+- `example/maps/incomplete/chaoshan_coast` — *Chaoshan Coast* (`ria_coast` seed 17, Very Large 1:1, Tropical, All industries, v12).

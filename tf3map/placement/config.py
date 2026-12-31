@@ -90,6 +90,8 @@ FIELD_GAP: float = 1300.0       # ... field industries (farms, plantations) from
 TOWN_GAP: float = 800.0         # industries keep this + 300 m per size above 0.7 from towns (+200 m for fields)
 FAR_GAP: float = 1300.0         # ... town = "far" industries
 CORRIDOR: float = 400.0         # no other industry this close to an industry's road to its town
+MST_ROAD_GAP: float = 260.0     # land industries keep this from passing town-to-town MST roads (m)
+MST_ROAD_FIELD_GAP: float = 360.0  # ... field industries (pastures/fields extend ~220-240 m)
 APPROACH: tuple[float, float] = (1.35, 400.0)  # industry road to the nearest town (by road) <= a x straight + b m
 EDGE_GAP: float = 700.0         # land industries keep this from the map edge (m)
 HARBOUR_GAP: float = 700.0      # water industries keep this from natural deep harbours (m)

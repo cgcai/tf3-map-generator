@@ -156,7 +156,15 @@ def _place_satellites(
     gp: np.random.Generator,
     gv: np.random.Generator,
     P: Mapping[str, Any],
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[tuple[float, float, float]], dict[str, Any] | None]:
+) -> tuple[
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    list[tuple[float, float, float]],
+    dict[str, Any] | None,
+    np.ndarray,
+    np.ndarray,
+]:
     """Place the second granite island, optional limestone plateau island, and granite islets."""
     margin = P["isl_edge_margin"]
     d_main = ndimage.distance_transform_edt(~main_land) * dxc
@@ -270,7 +278,7 @@ def _place_satellites(
             P["sat_u"],
             gs.uniform(0.3, 0.45) if R >= P["sat_apron_r"] else 0.0,
         )
-    return sat_pot < 1.0, sat_u, sat_plain, sats, plateau
+    return sat_pot < 1.0, sat_u, sat_plain, sats, plateau, nz_s, nz_u
 
 
 def _build_ridge_and_zones(
@@ -579,7 +587,7 @@ def make_island_layout(
     a, b, dv = c["a"], c["b"], c["dv"]
 
     d_edge = _edge_dist(X, Y, side)
-    sat_land, sat_u, sat_plain, sats, plateau = _place_satellites(
+    sat_land, sat_u, sat_plain, sats, plateau, nz_s, nz_u = _place_satellites(
         nc, dxc, X, Y, nz, cm, main_land, d_edge, dv, vol, r_out, want_plateau, gs, gp, gv, P
     )
 
@@ -587,7 +595,20 @@ def make_island_layout(
     ocean = ~(main_land | sat_land | pm)
     # Keep all land clear of the map edges along a wavy margin.
     margin = P["isl_edge_margin"]
-    ocean |= d_edge < np.maximum(0.55 * margin, P["isl_edge_keep"] + 50.0 + 60.0 * (1.0 + np.clip(nz, -1.0, 1.0)))
+    if P["isl_edge_wave"] > 0:
+        # Area-neutral multi-scale wavy edge boundary centered near isl_edge_keep + 35 m
+        # (never saturates flat like clip(nz, -1, 1); keeps >= 0.65 * isl_edge_keep of sea).
+        wave = (
+            70.0 * np.tanh(0.8 * nz)
+            + 120.0 * np.tanh(1.1 * nz_s)
+            + 55.0 * np.tanh(1.2 * nz_u)
+        )
+        ocean |= d_edge < np.maximum(
+            0.65 * P["isl_edge_keep"],
+            P["isl_edge_keep"] + 35.0 + P["isl_edge_wave"] * wave,
+        )
+    else:
+        ocean |= d_edge < np.maximum(0.55 * margin, P["isl_edge_keep"] + 50.0 + 60.0 * (1.0 + np.clip(nz, -1.0, 1.0)))
     land = ~ocean
     dist_in = ndimage.distance_transform_edt(land) * dxc
 

@@ -20,6 +20,7 @@ from tf3map.islands import volcano as isl_volcano
 from tf3map.placement import cli as place_cli
 from tf3map.placement import config as place_cfg
 from tf3map.placement import economy as place_econ
+from tf3map.placement import geometry as place_geom
 from tf3map.placement import grid as place_grid
 from tf3map.placement import lua_io as place_lua
 from tf3map.placement import routing as place_routing
@@ -214,6 +215,46 @@ class TestPlacementSubpackage(unittest.TestCase):
             pull_raw(fake_t, p)  # type: ignore[arg-type]
         # Both original far forests (10,10) and (12,12) should be relocated to (2,2) and (3,3)
         self.assertEqual([e[:2] for e in p.placed["forest"]], [(2, 2), (3, 3)])
+
+    def test_geometry_covers_all_industries_and_field_plots(self) -> None:
+        self.assertEqual(set(place_geom.IND_GEOM), set(place_econ.INDUSTRIES))
+        self.assertTrue(place_geom.IND_GEOM["forest"].get("zero_skirt"))
+        self.assertGreaterEqual(place_geom.ind_dry_radius("forest"), 135.0)
+        self.assertEqual(place_geom.ind_dry_radius("fishing_grounds"), 60.0)
+        self.assertGreater(place_geom.FIELD_MAX_R["farm"], 280.0)
+        # Dry flat terrain should have 0 wet plots; submerged terrain should flag all plots
+        dry_t = SimpleNamespace(
+            n=257,
+            half=512.0,
+            hf=np.full((257, 257), 10.0, dtype=np.float32),
+            d_water=np.full((65, 65), 100.0, dtype=np.float32),
+            cell=lambda x, y: (32, 32),
+        )
+        self.assertEqual(place_geom.field_plot_water_stats(dry_t, "farm", 0.0, 0.0, 0.0), (0, 0))  # type: ignore[arg-type]
+        self.assertTrue(place_geom.has_dry_field_orientation(dry_t, "farm", 0.0, 0.0))  # type: ignore[arg-type]
+        wet_t = SimpleNamespace(
+            n=257,
+            half=512.0,
+            hf=np.full((257, 257), -5.0, dtype=np.float32),
+            d_water=np.full((65, 65), 0.0, dtype=np.float32),
+            cell=lambda x, y: (32, 32),
+        )
+        n_wet, _ = place_geom.field_plot_water_stats(wet_t, "farm", 0.0, 0.0, 0.0)  # type: ignore[arg-type]
+        self.assertEqual(n_wet, len(place_geom.FIELD_PLOTS["farm"]))
+        self.assertFalse(place_geom.has_dry_field_orientation(wet_t, "farm", 0.0, 0.0))  # type: ignore[arg-type]
+
+    def test_cli_accepts_grade_and_gap_fill_flags(self) -> None:
+        args = place_cli.build_parser().parse_args(
+            ["--map", "out/x", "--grade", "--gap-goal", "2450", "--fill-cap", "12", "--legacy-angles"]
+        )
+        self.assertTrue(args.grade)
+        self.assertEqual(args.gap_goal, 2450.0)
+        self.assertEqual(args.fill_cap, 12)
+        self.assertTrue(args.legacy_angles)
+
+    def test_isl_edge_wave_param_defaults_zero(self) -> None:
+        P = theme_params(get_theme("islands"))
+        self.assertEqual(P["isl_edge_wave"], 0.0)
 
 
 if __name__ == "__main__":

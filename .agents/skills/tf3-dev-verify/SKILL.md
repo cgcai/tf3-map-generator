@@ -39,9 +39,9 @@ fallback, `CUPY_CACHE_DIR`, git-in-worktree, and PowerShell rules.
 
 ## 2. Byte-for-Byte Determinism & Backward-Compatibility Contract
 
-Committed packages under `example/maps/` (notably `chaoshan_coast` and
-`tulang_naga`, plus terrain PNGs of `bukit_meja`) are SHA-256 verified by
-`tools\package_map.py --verify`.
+Committed packages under `example/maps/` (canonical `example/maps/tulang_naga`,
+plus terrain PNGs of `example/maps/incomplete/{chaoshan_coast,bukit_meja}`) are
+SHA-256 verified by `tools\package_map.py --verify`.
 
 - **Opt-in everything new:** Gate new terrain or placement behaviors behind
   opt-in parameters or CLI flags whose defaults preserve existing outputs
@@ -58,10 +58,11 @@ Committed packages under `example/maps/` (notably `chaoshan_coast` and
     different placement decisions!
   - `.gitattributes`: `example/maps/**/*.lua` and `*_settings.json` MUST remain
     `binary` so CRLF normalization never breaks SHA-256 hashes.
-- **Known `bukit_meja` caveat:** `example/maps/bukit_meja/map.json` was
-  packaged at commit `76de8e9` (`All industries`) before islands switched to
-  `Tropical` economy and wider spacing (`83b4e45`/`bbdb950`). Verify its **5
-  terrain PNGs** byte-for-byte against `map.json`, not its older `.lua`.
+- **Known `incomplete/` maps caveat:** `example/maps/incomplete/bukit_meja`
+  (`76de8e9`) and `example/maps/incomplete/chaoshan_coast` (`db1761f`) were
+  packaged before the Tropical-economy and TF3-orientation/field-plot placement
+  upgrades. Verify their **5 terrain PNGs** byte-for-byte against `map.json`,
+  and run full 7/7 `--verify` on `example/maps/tulang_naga`.
 - **`*_settings.json` schema:** Import height bounds live at
   `meta["import_settings"]["Minimum Height"]` and `["Maximum Height"]` (NOT
   `meta["import"]`).
@@ -127,12 +128,13 @@ Before touching large modules, capture SHA-256 baselines in
 ### Tier 3 — Full 4097 px GPU Golden-Master Verification (~2–3 min)
 ```powershell
 $env:CUPY_CACHE_DIR = "$PWD\out\.cupy_cache"
-.venv\Scripts\python.exe tools\package_map.py --verify example\maps\chaoshan_coast
 .venv\Scripts\python.exe tools\package_map.py --verify example\maps\tulang_naga
 ```
-Both must print `identical` (all hashed files matching `map.json`). For
-`bukit_meja`, regenerate seed 11 (`--theme islands --climate tropical --seed 11 --size 4097`)
-and confirm all 5 terrain PNGs match `example\maps\bukit_meja\map.json`.
+`tulang_naga` must print `identical` (all hashed files matching `map.json`).
+For `example\maps\incomplete\chaoshan_coast` (seed 17, `ria_coast`) and
+`example\maps\incomplete\bukit_meja` (seed 11, `islands`), verify that all 5
+regenerated terrain PNGs (`heightmap`, `biomes`, `islands`, `mountains`,
+`volcano`) match their `map.json` SHA-256 hashes.
 
 ## 5. Multi-Agent Refactoring & Review Pattern
 

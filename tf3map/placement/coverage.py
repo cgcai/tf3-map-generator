@@ -149,7 +149,11 @@ def islet_sites(T: Terrain, P: Placer, usable: UsableFn, added: list[AddedEntry]
                 water = INDUSTRIES[t]["water"]
                 if water and islet_served(T, isl, [dict(tag=q, ij=p[:2]) for q, v in P.placed.items() for p in v]):
                     break
-                near = np.where(d <= 2000, np.exp(-(d / 1000) ** 2), 0.0) if water else m.astype(float)
+                near = (
+                    np.where(d <= 2000, np.exp(-(d / 1000) ** 2), 0.0)
+                    if water
+                    else np.where(m, np.clip(T.d_water / 220.0, 0.15, 1.0), 0.0)
+                )
                 P.rule_override = {t: rule} if rule else {}      # (a quarry on any dry pad, as a last resort)
                 try:
                     done = P.place(t, 1, near=near, quiet=True, site="" if water else "island")
@@ -195,7 +199,7 @@ def _fill_region_pass(
 ) -> None:
     """Add hill resources to hill/range/mesa regions matching *pred*, worst first."""
     while len(added) < budget:
-        inds = industry_list(T, P, np.random.default_rng(0))
+        inds = industry_list(T, P, np.random.default_rng(0), legacy_angles=True)
         rc = [
             x for x in region_cover(T, towns, inds) if pred(x) and not x["r"].get("done")
             and x["r"].get("added", 0) < cap
@@ -204,7 +208,7 @@ def _fill_region_pass(
             return
         x = min(rc, key=lambda x: (x["n"] - x["need"], x["share"]))
         r = x["r"]
-        d = coverage(T, towns, industry_list(T, P, np.random.default_rng(0)))["d"]
+        d = coverage(T, towns, industry_list(T, P, np.random.default_rng(0), legacy_angles=True))["d"]
         g = np.unravel_index(int(np.argmax(np.where(r["mask"], d, -1))), d.shape)
         dg = dist_to([(int(g[0]), int(g[1]))], T.h.shape)
         near = np.where(edt(r["mask"]) <= 300, np.exp(-(dg / 2500) ** 2), 0.0)
@@ -234,19 +238,26 @@ def _fill_dead_zones(
     added: list[AddedEntry],
     budget: int,
     dead_only: bool,
+    gap_goal: float = GAP_GOAL,
 ) -> None:
-    """Place province-appropriate raw resources in remaining dead zones > ``GAP_GOAL``."""
+    """Place province-appropriate raw resources in remaining dead zones > *gap_goal*."""
     tried = np.zeros(T.h.shape, bool)
-    for _ in range(2 * MAX_FILL):
+    check_land = T.main & ~T.islands
+    if gap_goal <= COVER_R and T.theme == "islands":
+        check_land = check_land.copy()
+        for isl in T.islets:
+            check_land |= isl["mask"]
+    max_iters = 2 * max(MAX_FILL, budget - len(added))
+    for _ in range(max_iters):
         if len(added) >= budget:
             break
         d = np.where(
-            T.main & ~T.islands & ~tried,
-            coverage(T, towns, industry_list(T, P, np.random.default_rng(0)))["d"],
+            check_land & ~tried,
+            coverage(T, towns, industry_list(T, P, np.random.default_rng(0), legacy_angles=True))["d"],
             -1,
         )
         k = int(np.argmax(d))
-        if d.flat[k] <= GAP_GOAL:
+        if d.flat[k] <= gap_goal:
             break
         g = divmod(k, T.nc)
         sl, d2 = window(T.h.shape, *g, int(1500 / DX))
@@ -322,12 +333,14 @@ def fill_coverage(T: Terrain, P: Placer, towns: Sequence[Mapping[str, Any]]) -> 
     if P.fill_cap is not None:
         budget = P.fill_cap
     dead_only = T.theme == "islands" and budget == 0      # islands, demand mode: empty hill areas still
+    dead_cap = P.dead_fill_cap
     if dead_only:                                         # get a raw input of a chain on the map (step 3)
-        budget = len(added) + DEMAND_FILL_ISL
+        budget = len(added) + (DEMAND_FILL_ISL if dead_cap is None else dead_cap)
+    gap_goal = GAP_GOAL if P.gap_goal is None else P.gap_goal
 
     if not dead_only:
         _fill_region_pass(T, P, towns, usable, added, budget, lambda x: x["n"] < x["need"], 4)
-    _fill_dead_zones(T, P, towns, usable, added, budget, dead_only)
+    _fill_dead_zones(T, P, towns, usable, added, budget, dead_only, gap_goal=gap_goal)
     if not dead_only:
         _fill_region_pass(T, P, towns, usable, added, budget, lambda x: x["share"] < 0.8, 3)
     return added

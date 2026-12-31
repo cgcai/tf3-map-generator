@@ -17,8 +17,10 @@ from tf3map.themes import THEMES
 from .chains import chain_links, link_regions
 from .config import (
     COVER_R,
+    DEMAND_FILL_ISL,
     DX,
     EXTRA,
+    GAP_GOAL,
     ISLET_SITE_KM2,
     SITES,
     THEME_SPACING,
@@ -40,6 +42,7 @@ from .economy import (
     can_spawn,
     count_by_tag,
 )
+from .grading import grade_sites
 from .grid import log
 from .industries import Placer, industry_list, make_room, place_industries, reserve_plateaus
 from .lua_io import lua_text, read_lua
@@ -81,7 +84,7 @@ CLI_DESCRIPTION = (
 def build_parser() -> argparse.ArgumentParser:
     """Construct the CLI argument parser for ``place_towns_industries``."""
     ap = argparse.ArgumentParser(description=CLI_DESCRIPTION, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--map", required=True, help="map prefix, e.g. out/test/claude_s19")
+    ap.add_argument("--map", required=True, help="map prefix, e.g. out/test/gemini_s19")
     ap.add_argument(
         "--towns", type=int,
         help="number of towns, a cap (default: the game's default for the map size, "
@@ -120,6 +123,25 @@ def build_parser() -> argparse.ArgumentParser:
              "during play. starter: raw + saw mill, refinery, brickworks, cement plant. all: every chain)",
     )
     ap.add_argument("--all-industries", action="store_true", help="same as --industries all")
+    ap.add_argument(
+        "--gap-goal", type=float, default=None,
+        help=f"fill dead zones until no served land is farther than this (m, default {GAP_GOAL:.0f}; "
+             f"set <= {COVER_R:.0f} to eliminate all red dead zones)",
+    )
+    ap.add_argument(
+        "--fill-cap", type=int, default=None,
+        help=f"max extra dead-zone fill industries on islands in demand mode (default {DEMAND_FILL_ISL})",
+    )
+    ap.add_argument(
+        "--grade", action="store_true",
+        help="realistically grade steep industry pads (including zero-skirt forests) and steep town "
+             "spurs on the 4 m heightmap to prevent 90-degree vertical cliffs, writing "
+             "<out>_heightmap.png and <out>_preview.png",
+    )
+    ap.add_argument(
+        "--legacy-angles", action="store_true",
+        help="use legacy contour_angle() industry rotation instead of TF3 road-entrance orientation",
+    )
     ap.add_argument("--check", metavar="LUA", help="evaluate an existing towns_industries file instead")
     ap.add_argument("--debug", action="store_true", help="draw all candidate town sites")
     ap.add_argument("--summary-json", metavar="PATH", help="write a compact JSON placement summary to PATH")
@@ -350,19 +372,23 @@ def run_place(
     )
     if mode == "demand":                 # nothing beyond the game's counts
         P.fill_cap = 0
+    if args.gap_goal is not None:
+        P.gap_goal = args.gap_goal
+    if args.fill_cap is not None:
+        P.dead_fill_cap = args.fill_cap
     towns = make_room(T, picker, P, towns, counts)
     picker.report(n_towns)
     edges, res = picker.result()
     log(f"towns: {len(towns)}; {nn_stats(towns)}  [{time.monotonic() - t0:.1f} s]")
     # Kept before fill_coverage() so rng draws for water/flat industry angles match the canonical stream.
-    industries = industry_list(T, P, rng)
+    industries = industry_list(T, P, rng, R=R, legacy_angles=args.legacy_angles)
     cov0 = coverage(T, towns, industries)
     log(
         f"coverage before the fill: {fmt_cov(cov0)}\n  hill regions: {fmt_regions(region_cover(T, towns, industries))}"
         f"  [{time.monotonic() - t0:.1f} s]"
     )
     fill_coverage(T, P, towns)
-    industries = industry_list(T, P, rng)
+    industries = industry_list(T, P, rng, R=R, legacy_angles=args.legacy_angles)
     cov = coverage(T, towns, industries)
     log(
         f"coverage after: {fmt_cov(cov)}\n  hill regions: {fmt_regions(region_cover(T, towns, industries))}"
@@ -399,7 +425,7 @@ def run_place(
         need_count = reassign_needs(towns, have, economy, supply, balanced)
     if interact:                         # every region in a chain with another one
         if link_regions(T, R, P, towns, industries, economy, supply, balanced):
-            industries = industry_list(T, P, rng)
+            industries = industry_list(T, P, rng, R=R, legacy_angles=args.legacy_angles)
             have = set(count_by_tag(industries))
             cov = coverage(T, towns, industries)
         need_count = count_town_needs(towns)
@@ -435,6 +461,9 @@ def run_place(
     links = chain_links(T, R, towns, industries)
     log_links(links)
     cross = log_interaction(T, R, towns, industries, links) if interact else ()
+
+    if args.grade:
+        grade_sites(T, towns, industries, out)
 
     lua = f"{out}_towns_industries.lua"
     with open(lua, "w", encoding="utf-8", newline="") as f:

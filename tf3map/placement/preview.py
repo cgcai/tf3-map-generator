@@ -328,6 +328,18 @@ def render(
     marks: list[tuple[float, float, float, str, Any, int]] = []
     for it in industries:
         x, y = px(it["x"], it["y"])
+        if not INDUSTRIES[it["tag"]]["water"]:
+            # Draw TF3 default street entrance direction tick (local -Y rotated by angle)
+            a = float(it["angle"])
+            dx_s, dy_s = math.sin(a), -math.cos(a)     # world (E, N)
+            tx, ty = x + dx_s * 18.0, y - dy_s * 18.0  # screen (+x=E, +y=S)
+            d.line([(x, y), (tx, ty)], fill=(255, 255, 120, 235), width=3)
+            d.ellipse(
+                [tx - 3, ty - 3, tx + 3, ty + 3],
+                fill=(255, 255, 120, 255),
+                outline=(0, 0, 0, 220),
+                width=1,
+            )
         if it["site"] in ("plateau", "island"):
             d.ellipse(
                 [x - 17, y - 17, x + 17, y + 17],
