@@ -4,59 +4,78 @@ The climate is picked when the editor map is created and cannot be changed
 later. Every climate has five biomes (one grayscale image, index 0-4) and
 its own set of layers (black/white masks); they choose trees, ground
 materials and industry preferences. A theme lists the climates it can
-make biome masks for (Theme.climates); --climate picks one of them.
-The game's import generator runs from the Biomes tab only when a biome
-image is supplied and derives no biomes from the terrain itself: a climate
-without a mask writer (maps = None) leaves the editor map's original
-biomes, which do not match our terrain.
+make biome masks for (``Theme.climates``); ``--climate`` picks one of them.
 
-Adding a climate (temperate, dry, subarctic): its biomes and layers are the
-`biomes` and `layers` tables of the game's
-out/game_files/base/content/climates/climates/<name>/<name>.clima.lua
-(tools/extract_game_files.py), and what each biome means is in <name>.gen.lua
-and <name>_clima.tree.lua. Layers there: temperate mountains, rivers; dry
-coast_hills, mesas, monument_valley, mountains, rivers; subarctic lakes,
-mountains, swamps. Write a `maps` function like `_tropical_maps` (biome
-index as uint8 plus a {layer: bool mask} dict with every layer), register
-it in CLIMATES with `write_biomes` (the image format is shared), and add the
-climate to the themes that support it.
+This module keeps NumPy/SciPy/PIL imports lazy inside its map/write helpers
+so lightweight CLI commands (``--list-themes``, ``package_map.py``) load
+instantly.
 """
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Callable, Optional
-
-import numpy as np
-
-from .biomes import biome_maps, write_biomes
+from typing import Any
 
 
 @dataclass(frozen=True)
 class Climate:
-    name: str                   # CLI name, e.g. "tropical"
-    title: str                  # as the editor shows it, e.g. "Tropical"
-    biomes: tuple               # biome names in index order (0-4)
-    layers: tuple               # layer mask names (file suffixes)
-    maps: Optional[Callable]    # maps(h, ocean, fields, px, P) -> (biome index, {layer: mask}); None: no masks
-    write: Optional[Callable]   # write(prefix, biome index, layers)
+    name: str                                    # CLI name, e.g. "tropical"
+    title: str                                   # as the editor shows it, e.g. "Tropical"
+    biomes: tuple[str, ...]                      # biome names in index order (0-4)
+    layers: tuple[str, ...]                      # layer mask names (file suffixes)
+    maps: Callable[..., tuple[Any, dict[str, Any]]] | None   # None: no biome masks
+    write: Callable[..., None] | None            # write(prefix, biome index, layers)
 
 
-def _tropical_maps(h, ocean, fields, px, P):
-    """Tropical biomes from the 4 m fields: "mtn" (range) and "plat" (red
-    beds / karst: cliffs are rock) zones, zero if absent, and optional bool
-    masks "volcano" (else the volcano layer is empty) and "islands" (else
-    all land outside the largest landmass)."""
-    zero = np.zeros(h.shape, np.float32)
-    return biome_maps(h, ocean, fields.get("mtn", zero), fields.get("plat", zero), px, P,
-                      volcano=fields.get("volcano"), islands=fields.get("islands"))
+def _tropical_maps(h: Any, ocean: Any, fields: Mapping[str, Any], px: float, P: Mapping[str, Any]) -> tuple[Any, dict[str, Any]]:
+    """Tropical biomes from the 4 m fields: ``mtn`` and ``plat`` zones (zero if
+    absent), plus optional bool masks ``volcano`` and ``islands``."""
+    import numpy as np
+    from .biomes import biome_maps
+
+    mtn = fields.get("mtn")
+    plat = fields.get("plat")
+    if mtn is None or plat is None:
+        zero = np.zeros(h.shape, np.float32)
+        if mtn is None:
+            mtn = zero
+        if plat is None:
+            plat = zero
+    return biome_maps(
+        h,
+        ocean,
+        mtn,
+        plat,
+        px,
+        P,
+        volcano=fields.get("volcano"),
+        islands=fields.get("islands"),
+    )
 
 
-CLIMATES = {c.name: c for c in (
-    Climate("tropical", "Tropical", ("ocean", "coast", "lowland", "hills", "interior"),
-            ("islands", "mountains", "volcano"), _tropical_maps, write_biomes),
-)}
+def _write_biomes(prefix: str, b: Any, layers: Mapping[str, Any]) -> None:
+    """Lazy wrapper around ``tf3map.biomes.write_biomes``."""
+    from .biomes import write_biomes
+    write_biomes(prefix, b, layers)
 
 
-def get_climate(name):
-    """The registered climate called `name` (ValueError listing the valid ones)."""
+CLIMATES: dict[str, Climate] = {
+    c.name: c
+    for c in (
+        Climate(
+            "tropical",
+            "Tropical",
+            ("ocean", "coast", "lowland", "hills", "interior"),
+            ("islands", "mountains", "volcano"),
+            _tropical_maps,
+            _write_biomes,
+        ),
+    )
+}
+
+
+def get_climate(name: str) -> Climate:
+    """Return the registered climate named *name*, or raise ``ValueError``."""
     if name not in CLIMATES:
         raise ValueError(f"unknown climate '{name}'; registered: {', '.join(CLIMATES)}")
     return CLIMATES[name]

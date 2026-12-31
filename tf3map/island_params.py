@@ -1,10 +1,13 @@
-"""Parameters of the islands theme (tf3map/islands.py): its new tunables
-and its overrides of the shared tf3map/params.py. A light module, so the
-theme registry can read them without importing the pipeline."""
+"""Parameters of the islands theme (``tf3map/islands/``): its new tunables
+and its overrides of the shared ``tf3map/params.py``. A pure-Python module so
+the theme registry can read them without importing the heavy pipeline."""
+from __future__ import annotations
+
+from types import MappingProxyType
 
 # New tunables of the islands theme (SI units: m, yr; angles in degrees).
 # Merged over tf3map/params.py PARAMS by the theme (tf3map/themes/islands.py).
-ISLAND_PARAMS = {
+_ISLAND_PARAMS: dict[str, float | int] = {
     # what the map has
     "isl_volcano": 0,           # 1: a stratovolcano (joined or across a strait); off by default
     "isl_plateau": 1,           # 1: a limestone plateau island (Nusa Penida) where there is room ...
@@ -287,8 +290,10 @@ ISLAND_PARAMS = {
     "islet_max_h": 150.0,       # islands layer: only islets up to this height (the import scales heights under it)
 }
 
+ISLAND_PARAMS = MappingProxyType(_ISLAND_PARAMS)
+
 # shared parameters the theme sets differently from the ria coast
-ISLAND_OVERRIDES = {
+_ISLAND_OVERRIDES: dict[str, float | int] = {
     "relief_k_mtn": 1.2,        # the spine: a little more than the ria coast's range (1.15)
     "slr_min": 5.0,             # always some drowned valley mouths
     "relief_k_hill": 1.4,       # hill country away from the ridge: raised a little less (foothills) ...
@@ -301,7 +306,7 @@ ISLAND_OVERRIDES = {
     "biome_mtn_h": 380.0,       # interior biome on the spine and the volcano's upper cone
     "flow_random": 1.0,         # random flow routing in the coarse evolution: no N-S/E-W snapped valleys
     "face_cap": 1,              # the slope cap holds on every triangle face
-    "crest_round_k": 0.5,       # rounded granite crests (pipeline.round_crests)
+    "crest_round_k": 0.5,       # rounded granite crests (stages.round_crests)
     # sea karst (landforms.karst_islands), Phang Nga style: a wide range of
     # sizes and heights, tall sheer stacks and pinnacle groups (flat-sided,
     # fluted, irregular in plan), looser clusters
@@ -322,3 +327,5 @@ ISLAND_OVERRIDES = {
     "karst_isl_density": 3.0,
     "karst_isl_h_scale": 0.85,
 }
+
+ISLAND_OVERRIDES = MappingProxyType(_ISLAND_OVERRIDES)

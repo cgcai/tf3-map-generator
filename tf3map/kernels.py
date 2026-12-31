@@ -1,5 +1,7 @@
 """Numba kernels: priority-flood, flow routing, landscape evolution,
-hillslope processes, particle erosion and valley filling."""
+hillslope processes, particle erosion, valley filling, and sea geodesic."""
+from __future__ import annotations
+
 import math
 
 import numpy as np
@@ -13,6 +15,7 @@ CY = np.array([0, -1, -1, -1, -1, -1, -2, -2], np.int64)
 CX = np.array([-1, -1, 0, 1, -2, 2, -1, 1], np.int64)
 CD = np.sqrt(CY.astype(np.float64) ** 2 + CX.astype(np.float64) ** 2)
 
+
 @njit(cache=True)
 def _push(hk, hi, size, key, idx):
     j = size
@@ -22,10 +25,15 @@ def _push(hk, hi, size, key, idx):
         p = (j - 1) >> 1
         if hk[p] <= hk[j]:
             break
-        tk = hk[p]; hk[p] = hk[j]; hk[j] = tk
-        ti = hi[p]; hi[p] = hi[j]; hi[j] = ti
+        tk = hk[p]
+        hk[p] = hk[j]
+        hk[j] = tk
+        ti = hi[p]
+        hi[p] = hi[j]
+        hi[j] = ti
         j = p
     return size + 1
+
 
 @njit(cache=True)
 def _pop(hk, hi, size):
@@ -45,10 +53,49 @@ def _pop(hk, hi, size):
             m = r
         if hk[m] >= hk[j]:
             break
-        tk = hk[m]; hk[m] = hk[j]; hk[j] = tk
-        ti = hi[m]; hi[m] = hi[j]; hi[j] = ti
+        tk = hk[m]
+        hk[m] = hk[j]
+        hk[j] = tk
+        ti = hi[m]
+        hi[m] = hi[j]
+        hi[j] = ti
         j = m
     return key, idx, size
+
+
+@njit(cache=True)
+def sea_geodesic(ocean, depth, seeds, dx, depth_scale):
+    """Distance (m) from the seed cells through sea cells only, with shallow
+    water cheaper to cross: cost per metre = ``1 + depth / depth_scale``."""
+    ny, nx = ocean.shape
+    N = ny * nx
+    dist = np.full(N, np.inf)
+    hk = np.empty(8 * N + 8)
+    hi = np.empty(8 * N + 8, np.int64)
+    size = 0
+    for c in seeds:
+        dist[c] = 0.0
+        size = _push(hk, hi, size, 0.0, c)
+    while size > 0:
+        key, c, size = _pop(hk, hi, size)
+        if key > dist[c]:
+            continue
+        y = c // nx
+        x = c - y * nx
+        for k in range(8):
+            yy = y + DY[k]
+            xx = x + DX[k]
+            if yy < 0 or yy >= ny or xx < 0 or xx >= nx:
+                continue
+            if not ocean[yy, xx]:
+                continue
+            n = yy * nx + xx
+            nd = key + DD[k] * dx * (1.0 + depth[yy, xx] / depth_scale)
+            if nd < dist[n]:
+                dist[n] = nd
+                size = _push(hk, hi, size, nd, n)
+    return dist.reshape(ny, nx)
+
 
 @njit(cache=True)
 def priority_flood(h, ocean, ny, nx, eps):
@@ -83,7 +130,7 @@ def priority_flood(h, ocean, ny, nx, eps):
                 order[no] = c
                 no += 1
     while size > 0:
-        key, c, size = _pop(hk, hi, size)
+        _, c, size = _pop(hk, hi, size)
         order[no] = c
         no += 1
         y = c // nx
@@ -102,6 +149,7 @@ def priority_flood(h, ocean, ny, nx, eps):
                 hf[n] = lo
             size = _push(hk, hi, size, hf[n], n)
     return hf, order, no
+
 
 @njit(cache=True)
 def flow_routing(hf, ocean, order, ny, nx, dx):
@@ -138,16 +186,11 @@ def flow_routing(hf, ocean, order, ny, nx, dx):
             A[r] += A[c]
     return rcv, dr, A
 
+
 @njit(cache=True)
 def flow_routing_random(hf, ocean, order, ny, nx, dx, p, seed):
-    """As flow_routing, but each cell's receiver is drawn among its downslope
-    neighbours with probability ~ slope^p (numba's RNG, seeded). With p = 1
-    the expected step on a plane points along its gradient (within ~0.5 deg
-    for any direction), while D8 snaps it to the nearest of 8 directions;
-    redrawn every evolution step, channels average out the grid preference.
-    Any downslope neighbour comes before the cell in `order`
-    (priority_flood pops cells by non-decreasing filled height), so the
-    implicit erosion solve stays valid."""
+    """As ``flow_routing``, but each cell's receiver is drawn among its downslope
+    neighbours with probability ~ ``slope^p`` (numba's RNG, seeded)."""
     np.random.seed(seed)
     N = ny * nx
     rcv = np.arange(N)
@@ -190,22 +233,16 @@ def flow_routing_random(hf, ocean, order, ny, nx, dx, p, seed):
             A[r] += A[c]
     return rcv, dr, A
 
+
 @njit(cache=True)
 def erode_deposit(h, fixed, order, rcv, dr, A, K, U, G, dt, m, a_c, cell_area, n_iter):
     """Implicit stream-power incision (n = 1) with sediment deposition, the
-    'xi-q' model of Yuan et al. (2019):
-        dh/dt = U - K A^m S + G Qs / A
-    Qs is the sediment flux from upstream, so rivers leaving steep country
-    drop their load where the gradient falls: alluvial fans, valley fills
-    and flat floodplains. Qs depends on the new upstream heights, so the
-    solve is repeated a few times (Gauss-Seidel). Cells draining less than
-    a_c are hillslopes (no incision, still receive deposits)."""
+    'xi-q' model of Yuan et al. (2019): ``dh/dt = U - K A^m S + G Qs / A``."""
     N = h.size
     h0 = h.copy()
     qin = np.zeros(N)
     for it in range(n_iter):
         if it > 0:
-            # sediment flux of the current estimate, upstream -> downstream
             for j in range(N):
                 qin[j] = 0.0
             for j in range(N - 1, -1, -1):
@@ -228,11 +265,10 @@ def erode_deposit(h, fixed, order, rcv, dr, A, K, U, G, dt, m, a_c, cell_area, n
                 F = K[c] * dt * A[c] ** m / dr[c]
             h[c] = ((h0[c] + U[c] * dt) * (1.0 + gs) + dep + F * h[r]) / (1.0 + F + gs)
 
+
 @njit(cache=True)
 def hand(h, order, rcv, A, a_ch):
-    """Height above the nearest drainage: each cell's height minus that of
-    the first cell downstream (itself included) draining at least a_ch
-    (m^2), or of the outlet. order: receivers first (priority_flood)."""
+    """Height above the nearest drainage (first cell downstream with A >= a_ch)."""
     n = h.size
     base = np.empty(n)
     for j in range(n):
@@ -247,12 +283,9 @@ def hand(h, order, rcv, A, a_ch):
 
 @njit(cache=True)
 def slope_limit(h, fixed, s_c, dx):
-    """Threshold hillslopes: h(x) <= h(y) + s_c * |x - y| for all y, i.e. no
-    slope steeper than s_c (m/m) in any direction. Material above that fails
-    (landslides). Two-pass chamfer sweep with 16 directions, so the result is
-    close to isotropic and leaves no D8 facets."""
+    """Threshold hillslopes via a two-pass 16-direction chamfer sweep."""
     ny, nx = h.shape
-    for rep in range(2):
+    for _ in range(2):
         for y in range(ny):
             for x in range(nx):
                 if fixed[y, x]:
@@ -282,17 +315,10 @@ def slope_limit(h, fixed, s_c, dx):
                             best = v
                 h[y, x] = best
 
+
 @njit(cache=True, parallel=True)
 def face_edge_bounds(h, s_cap, dx):
-    """Per-edge height-step bounds that hold every triangle face at most
-    s_cap steep. A 2x2 cell's four right triangles (both diagonals) have
-    the gradients (x step, y step) for each of its two x-edges and two
-    y-edges, so the faces are capped iff max|x step|^2 + max|y step|^2 <=
-    C^2 (C = cap * dx, the smallest cap at the cell's corners). Each cell
-    splits C^2 between its x- and y-edges: in proportion to its current
-    steps if it is too steep, else its current steps plus half the slack
-    each. Returns Lx (ny, nx - 1) for x-edges, Ly (ny - 1, nx) for y-edges
-    (the smaller bound of the two cells sharing an edge)."""
+    """Per-edge height-step bounds that hold every triangle face at most ``s_cap`` steep."""
     ny, nx = h.shape
     qx = np.empty((ny - 1, nx - 1))
     qy = np.empty((ny - 1, nx - 1))
@@ -327,13 +353,10 @@ def face_edge_bounds(h, s_cap, dx):
             Ly[y, x] = v
     return Lx, Ly
 
+
 @njit(cache=True)
 def edge_clamp_sweep(h, Lx, Ly, order):
-    """One fast-sweeping pass of h(v) <= h(u) + L(u, v) over the 4-neighbour
-    edges (bounds from face_edge_bounds), in one of 4 raster orders; only
-    lowers. Repeated over the 4 orders it converges to the largest surface
-    below h within the bounds (unique: the bounds are fixed, so the
-    shortest-path structure holds). Returns the number of cells lowered."""
+    """One fast-sweeping pass of ``h(v) <= h(u) + L(u, v)`` in one of 4 raster orders."""
     ny, nx = h.shape
     n = 0
     for yi in range(ny):
@@ -355,13 +378,13 @@ def edge_clamp_sweep(h, Lx, Ly, order):
                 n += 1
     return n
 
+
 @njit(cache=True, parallel=True)
 def diffuse(h2, fixed2, coef, nsub):
-    """Explicit linear hillslope diffusion with a per-cell coefficient
-    (kd dt / dx^2 / nsub); fixed cells are held."""
+    """Explicit linear hillslope diffusion with per-cell coefficient; fixed cells held."""
     ny, nx = h2.shape
     tmp = np.empty_like(h2)
-    for s in range(nsub):
+    for _ in range(nsub):
         for y in prange(ny):
             ym = y - 1 if y > 0 else 0
             yp = y + 1 if y < ny - 1 else ny - 1
@@ -377,40 +400,6 @@ def diffuse(h2, fixed2, coef, nsub):
             for x in range(nx):
                 h2[y, x] = tmp[y, x]
 
-@njit(cache=True)
-def thermal(h, ocean, talus, rate, iters):
-    """Talus/thermal erosion: slopes steeper than `talus` (m per pixel)
-    shed material downhill."""
-    ny, nx = h.shape
-    delta = np.zeros_like(h)
-    for it in range(iters):
-        for y in range(ny):
-            for x in range(nx):
-                delta[y, x] = 0.0
-        for y in range(1, ny - 1):
-            for x in range(1, nx - 1):
-                if ocean[y, x]:
-                    continue
-                hc = h[y, x]
-                dmax = 0.0
-                dtot = 0.0
-                for k in range(8):
-                    d = hc - h[y + DY[k], x + DX[k]] - talus * DD[k]
-                    if d > 0.0:
-                        dtot += d
-                        if d > dmax:
-                            dmax = d
-                if dmax <= 0.0:
-                    continue
-                move = rate * dmax * 0.5
-                for k in range(8):
-                    d = hc - h[y + DY[k], x + DX[k]] - talus * DD[k]
-                    if d > 0.0:
-                        delta[y + DY[k], x + DX[k]] += move * d / dtot
-                delta[y, x] -= move
-        for y in range(ny):
-            for x in range(nx):
-                h[y, x] += delta[y, x]
 
 @njit(cache=True)
 def hydraulic(h, ocean, n_drops, seed, max_steps, inertia, capacity, min_slope,
@@ -419,7 +408,7 @@ def hydraulic(h, ocean, n_drops, seed, max_steps, inertia, capacity, min_slope,
     np.random.seed(seed)
     ny, nx = h.shape
     nb = bdy.size
-    for d in range(n_drops):
+    for _ in range(n_drops):
         x = np.random.random() * (nx - 2)
         y = np.random.random() * (ny - 2)
         if ocean[int(y), int(x)]:
@@ -429,7 +418,7 @@ def hydraulic(h, ocean, n_drops, seed, max_steps, inertia, capacity, min_slope,
         speed = 1.0
         water = 1.0
         sed = 0.0
-        for step in range(max_steps):
+        for _ in range(max_steps):
             ix = int(x)
             iy = int(y)
             fx = x - ix
@@ -485,6 +474,7 @@ def hydraulic(h, ocean, n_drops, seed, max_steps, inertia, capacity, min_slope,
             x = nxp
             y = nyp
 
+
 @njit(cache=True)
 def main_donor(rcv, A):
     """For every cell, the upstream neighbour with the largest drainage area."""
@@ -498,15 +488,12 @@ def main_donor(rcv, A):
             best[r] = c
     return best
 
+
 @njit(cache=True)
 def valley_fill(h, ocean, order, rcv, A, dcap, a_min, d_coef, d_exp, d_max, blend):
-    """Alluvial valley floors. Every channel (A >= a_min) is backfilled by a
-    depth d = d_coef (A / 1 km^2)^d_exp (<= d_max), held non-increasing
-    downstream, and capped per cell by dcap. Every cell that drains into that channel and lies below the
-    fill level is raised to it, so the floor is flat across and its width
-    follows the valley shape (wide in open valleys, narrow in gorges, and
-    the fill backs up into tributaries). Above the level, a concave
-    footslope blends the hillside into the floor over `blend` x d."""
+    """Alluvial valley floors: channels (A >= a_min) are backfilled by a
+    depth ``d = min(d_coef * (A / 1 km^2)^d_exp, d_max, dcap)``, held
+    non-increasing downstream, with a concave footslope blend."""
     N = h.size
     lvl = np.full(N, -1e30)
     for j in range(N):

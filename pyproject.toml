@@ -1,0 +1,58 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tf3map"
+version = "0.1.0"
+description = "Out-of-band realistic terrain, biome, and town/industry generator for Transport Fever 3"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=2.0",
+    "scipy>=1.11",
+    "pillow>=10.0",
+    "numba>=0.60",
+]
+
+[project.optional-dependencies]
+gpu = [
+    "cupy-cuda12x>=14.0",
+    "nvidia-cuda-runtime-cu12>=12.8",
+    "nvidia-cuda-nvrtc-cu12>=12.8",
+    "nvidia-cufft-cu12>=11.3.3",
+]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "pyflakes>=3.2",
+]
+
+[project.scripts]
+tf3-terrain = "tf3map.cli:main"
+tf3-place = "tf3map.placement.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["tf3map*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+    "slow: full-size 4097px terrain generation or packaged map verification",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.11"
+warn_unused_ignores = true
+warn_redundant_casts = true
+ignore_missing_imports = true

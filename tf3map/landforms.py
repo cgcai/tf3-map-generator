@@ -11,16 +11,29 @@ taller and steeper-walled. Wide flat corridors follow the rivers. Ha Long
 Bay is the same landscape drowned: towers rise straight out of a shallow sea
 with cliffs at the waterline, in clusters separated by open channels.
 """
+from __future__ import annotations
+
 import math
+from collections.abc import Callable, Mapping
+from typing import Any
 
 import numpy as np
 from numba import njit
 from scipy import ndimage
 
-from .noise import spectral_noise, smoothstep
+from .noise import smoothstep, spectral_noise
+from .params import KARST_DEFAULTS
 
 
-def danxia(h, zone, ocean, dx, P, seed=0, trend=0.0):
+def danxia(
+    h: np.ndarray,
+    zone: np.ndarray,
+    ocean: np.ndarray,
+    dx: float,
+    P: Mapping[str, Any],
+    seed: int = 0,
+    trend: float = 0.0,
+) -> np.ndarray:
     """Red-bed (Danxia) landforms in `zone`: blocky mesas (danxia_blocks = 1,
     danxia_blocks()) or the earlier caprock transfer (0, danxia_caprock())."""
     if not P.get("danxia_blocks", 1):
@@ -28,7 +41,15 @@ def danxia(h, zone, ocean, dx, P, seed=0, trend=0.0):
     return danxia_blocks(h, zone, ocean, dx, P, seed, trend)
 
 
-def danxia_blocks(h, zone, ocean, dx, P, seed, trend):
+def danxia_blocks(
+    h: np.ndarray,
+    zone: np.ndarray,
+    ocean: np.ndarray,
+    dx: float,
+    P: Mapping[str, Any],
+    seed: int,
+    trend: float,
+) -> np.ndarray:
     """Danxia mesas as at Danxiashan: massive red-sandstone blocks with flat
     or gently domed tops and sheer walls 100-200 m high, standing on flat
     valley floors and split by narrow gorges along two joint sets.
@@ -77,7 +98,7 @@ def danxia_blocks(h, zone, ocean, dx, P, seed, trend):
     lab, nl = ndimage.label(mesa)
     if nl == 0:
         return h
-    sizes = ndimage.sum(np.ones_like(lab), lab, index=np.arange(1, nl + 1)) * dx * dx
+    sizes = np.bincount(lab.ravel(), minlength=nl + 1)[1:] * dx * dx
     big = np.concatenate([[False], sizes >= P.get("danxia_min_area", 0.06e6)])
     mesa = big[lab]
     # per block: wall height and a top that keeps a little of the hill's
@@ -100,7 +121,13 @@ def danxia_blocks(h, zone, ocean, dx, P, seed, trend):
     return h + w * (new - h)
 
 
-def danxia_caprock(h, zone, ocean, dx, P):
+def danxia_caprock(
+    h: np.ndarray,
+    zone: np.ndarray,
+    ocean: np.ndarray,
+    dx: float,
+    P: Mapping[str, Any],
+) -> np.ndarray:
     """Caprock mesas on red sandstone (Danxia landform). Inside `zone`
     (0..1), ground above a local cap level is lifted by danxia_cliff and its
     relief compressed to danxia_top, so hills become flat-topped mesas and
@@ -126,78 +153,8 @@ _TEX = 512        # side of the periodic roughness texture (texels)
 _NH = 5           # low outline harmonics per tower
 _NT = 256         # samples of the per-tower outline table (360 deg)
 
-# Parameters, read as P.get(name, default) so params.py needs no entry.
-KARST_DEFAULTS = {
-    # tower population
-    "karst_h_min": 40.0,          # tower height above the plain (m), truncated log-normal
-    "karst_h_max": 200.0,         # (Guilin-Yangshuo: mostly 50-200 m; Ha Long islands 50-100 m, max ~200)
-    "karst_h_med": 85.0,
-    "karst_rel_cap": 0.65,        # and at most this share of the relief of the hills around the plain ...
-    "karst_rel_win": 2500.0,      # ... within this distance (m): towers stay below the hill summits
-    "karst_h_sigma": 0.42,
-    "karst_r_min": 50.0,          # base radius (m) = height / aspect, clipped to [r_min, r_max]
-    "karst_r_max": 260.0,
-    "karst_aspect_min": 1.2,      # height / radius of isolated towers (cluster peaks x0.85); within
-    "karst_aspect_max": 2.1,      # karst_max_slope_deg, or the towers are cut into cones
-    "karst_cluster_h": 0.1,       # cluster peaks are up to this much taller
-    # tower shape
-    "karst_wall_deg": 70.0,       # steepest wall (lower part of the towers; textures stretch on steeper)
-    "karst_dome_p": 2.3,          # isolated towers: H (1 - rho^p)^(1/q), haystack: round top, steep walls
-    "karst_dome_q": 2.0,
-    "karst_cone_p": 2.0,          # cluster peaks: rounded cones (p >= 2: no cusp at the summit)
-    "karst_cone_q": 1.35,
-    "karst_outline": 0.16,        # irregularity of the plan (share of the radius)
-    "karst_flute": 0.02,          # vertical fluting of the walls (share of the radius)
-    "karst_flute_len": 45.0,      # flute spacing along the wall (m)
-    "karst_rough": 0.04,          # relative height roughness
-    "karst_rough_len": 6.0,       # texel of the roughness texture (m)
-    "karst_apron_h": 0.07,        # talus apron height at the wall foot (share of H) ...
-    "karst_apron_w": 0.25,        # ... and its reach beyond the foot (share of R)
-    "karst_multi_r": 110.0,       # towers broader than this (m) get 1-3 extra summits ...
-    "karst_multi_drop": 0.82,     # ... and are lowered to this share of their height
-    "karst_massif": 0.6,          # land clusters stand on this share of their averaged tower field ...
-    "karst_massif_sigma": 70.0,   # ... averaged over this radius (m)
-    "karst_ped_r": 1.4,           # island shoal under cluster towers: reach (share of R) ...
-    "karst_ped_slope": 0.6,       # ... and the slope of its rim (max 1.5x this)
-    # pattern
-    "karst_density": 6.0,         # towers per km^2 where scattered (before thinning)
-    "karst_cluster_density": 150.0,  # candidate intensity in clusters (saturated by the hard core)
-    "karst_scale": 2600.0,        # wavelength of the cluster / corridor pattern (m)
-    "karst_aniso": 1.7,           # elongation of clusters along a random strike
-    "karst_cluster_frac": 0.28,   # share of the zone in clusters (fengcong) ...
-    "karst_empty_frac": 0.3,      # ... and in empty plain; the rest has scattered towers
-    "karst_relief_w": 0.5,        # denser karst where the old terrain was high
-    "karst_k_cluster": 0.55,      # centre spacing / (R_i + R_j): < 1 overlaps into ridges
-    "karst_k_scatter": 1.45,
-    "karst_river_clear": 1.75,    # tower radii kept clear of the river mask ...
-    "karst_river_corridor": 250.0,  # ... and a corridor (m) of reduced density beyond that
-    # plain
-    "karst_plain_win": 1600.0,    # window (m) of the local low level the plain is set to
-    "karst_plain_lift": 0.0,      # added to the plain level (m)
-    "karst_plain_floor": 1.0,     # the plain stays at least this high (m) on land
-    "karst_bank_h": 1.5,          # near rivers the plain is at most this high above the bed (m) ...
-    "karst_bank_slope": 0.01,     # ... rising this much per metre of distance from the river
-    "karst_flatten": 1.0,         # 0..1, how far the zone is flattened to the plain
-    "karst_zone_smooth": 150.0,   # the zone is smoothed by this (m) first
-    # islands
-    "karst_isl_h_scale": 0.75,    # island tower heights relative to land towers
-    "karst_isl_r_scale": 0.8,     # smallest island radius relative to karst_r_min
-    "karst_isl_density": 4.0,
-    "karst_isl_cluster_density": 120.0,
-    "karst_isl_scale": 2200.0,
-    "karst_isl_cluster_frac": 0.3,
-    "karst_isl_empty_frac": 0.35,
-    "karst_isl_ped": 0.12,        # emergent pedestal at cluster cores (share of H above water) ...
-    "karst_isl_emerge": 1.01,     # ... only where the cluster weight exceeds this (> 1: never)
-    "karst_isl_channel": 160.0,   # open water between different clusters / single stacks (m)
-    "karst_isl_shore_gap": 60.0,  # open water between islands and the mainland (m)
-    "karst_isl_min_gap": 40.0,    # every lagoon must connect to the sea at least this wide (m)
-    "karst_isl_fill_z": 0.8,      # height (m) of enclosed pockets that are filled in
-    "karst_isl_fix_iter": 25,
-}
 
-
-def _getter(P):
+def _getter(P: Mapping[str, Any]) -> Callable[[str], Any]:
     return lambda k: P.get(k, KARST_DEFAULTS[k])
 
 
@@ -454,7 +411,10 @@ def _shape_attrs(n, c, R, rng, P, dx):
     karst_flute_len along the circumference, carves vertical buttresses and
     gullies into the walls."""
     g = _getter(P)
-    jit = lambda: rng.uniform(0.85, 1.15, n)
+
+    def jit() -> np.ndarray:
+        return rng.uniform(0.85, 1.15, n)
+
     p = np.maximum((g("karst_dome_p") + (g("karst_cone_p") - g("karst_dome_p")) * c) * jit(), 2.0)
     q = np.maximum((g("karst_dome_q") + (g("karst_cone_q") - g("karst_dome_q")) * c) * jit(), 1.1)
     nf = _NT // 2 + 1
@@ -543,7 +503,16 @@ def _add_summits(T, rng, P, dx):
 
 # ---------------------------------------------------------------- tower karst
 
-def tower_karst(h, zone, ocean, rivers_mask, dx, rng, P, info=None):
+def tower_karst(
+    h: np.ndarray,
+    zone: np.ndarray,
+    ocean: np.ndarray,
+    rivers_mask: np.ndarray | None,
+    dx: float,
+    rng: np.random.Generator,
+    P: Mapping[str, Any],
+    info: dict[str, Any] | None = None,
+) -> np.ndarray:
     """Tower karst (fenglin / fengcong) on land inside `zone` (0..1).
 
     h: heights (m, sea = h < 0); ocean: bool sea mask; rivers_mask: bool
@@ -717,7 +686,15 @@ def _per_label(lab, nl, mask):
     return out
 
 
-def karst_islands(h, zone, ocean, dx, rng, P, info=None):
+def karst_islands(
+    h: np.ndarray,
+    zone: np.ndarray,
+    ocean: np.ndarray,
+    dx: float,
+    rng: np.random.Generator,
+    P: Mapping[str, Any],
+    info: dict[str, Any] | None = None,
+) -> np.ndarray:
     """Karst towers rising out of the sea inside `zone` (Ha Long Bay).
     Arguments as for tower_karst; returns new heights.
 
